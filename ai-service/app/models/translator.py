@@ -11,11 +11,13 @@ import asyncio
 import hashlib
 import logging
 import re
+import threading
+import time
 from collections import OrderedDict
-from functools import lru_cache
 from typing import Any
 
 from app.config import get_settings
+from app.models import manager
 
 log = logging.getLogger(__name__)
 
@@ -52,16 +54,38 @@ class _Nllb:
         return [_KM_GAP.sub("", t) for t in out] if tgt == "KM" else out
 
 
-@lru_cache(maxsize=1)
+_nllb: _Nllb | None = None
+_nllb_lock = threading.Lock()
+_nllb_failed_at = 0.0
+_RETRY_LOAD_S = 60.0
+
+
+def _unload() -> None:
+    global _nllb
+    with _nllb_lock:
+        _nllb = None
+
+
+manager.register("nllb", _unload)
+
+
 def _engine() -> _Nllb | None:
-    s = get_settings()
-    if not (s.translation_model_dir / "model.bin").is_file():
+    """Blocking (loads about 600 MB on first use): call it from a worker thread. A failed load is retried after a
+    minute instead of disabling translation until the service restarts."""
+    global _nllb, _nllb_failed_at
+    if _nllb is not None:
+        return _nllb
+    if not available() or time.monotonic() - _nllb_failed_at < _RETRY_LOAD_S:
         return None
-    try:
-        return _Nllb()
-    except Exception as e:  # noqa: BLE001 — optional model: any load failure means "not available"
-        log.warning("translation model unavailable: %s", e)
-        return None
+    with _nllb_lock:
+        if _nllb is None:
+            try:
+                _nllb = _Nllb()
+            except Exception as e:  # noqa: BLE001 — optional model: any load failure means "not available"
+                log.warning("translation model unavailable: %s", e)
+                _nllb_failed_at = time.monotonic()
+                return None
+        return _nllb
 
 
 def available() -> bool:
@@ -112,18 +136,50 @@ def _defaults() -> dict[str, Any]:
     }
 
 
+def _pack(units: list[str], sp: Any, joiner: str) -> list[str]:
+    """Join consecutive units into parts of at most MAX_PIECES tokens."""
+    out: list[str] = []
+    cur, size = "", 0
+    for u in units:
+        n = len(sp.encode(u))
+        if cur and size + n > MAX_PIECES:
+            out.append(cur)
+            cur, size = "", 0
+        cur = f"{cur}{joiner}{u}" if cur else u
+        size += n
+    if cur:
+        out.append(cur)
+    return out
+
+
 def _split_long(sentence: str, sp: Any) -> list[str]:
+    """A sentence over MAX_PIECES tokens is cut at commas, then between words (Khmer: segmenter words), so the
+    decoder limit never silently drops the end of it."""
     if sp is None or len(sp.encode(sentence)) <= MAX_PIECES:
         return [sentence]
-    parts = re.split(r"(?<=[,;،])\s+", sentence)
-    return [p for p in parts if p.strip()] or [sentence]
+    out: list[str] = []
+    for part in (p for p in re.split(r"(?<=[,;،])\s+", sentence) if p.strip()):
+        if len(sp.encode(part)) <= MAX_PIECES:
+            out.append(part)
+            continue
+        words = part.split()
+        if len(words) > 1:
+            out += _pack(words, sp, " ")
+            continue
+        try:
+            import khmercut
+
+            out += _pack([t for t in khmercut.tokenize(part) if t], sp, "")
+        except Exception:  # noqa: BLE001 — no segmenter: cut by length
+            out += [part[i : i + 300] for i in range(0, len(part), 300)]
+    return out or [sentence]
 
 
 async def translate_sentences(sentences: list[str], src: str, tgt: str) -> list[str] | None:
     """Plain sentences (no Markdown). None if no translator is available."""
     if not sentences:
         return []
-    eng = _engine()
+    eng = await asyncio.to_thread(_engine)
     if eng is None:
         out: list[str] = []
         for s in sentences:
@@ -141,12 +197,22 @@ async def translate_sentences(sentences: list[str], src: str, tgt: str) -> list[
             results.append(_CACHE[key])
         else:
             results.append("")
-            todo.append((i, _split_long(s, eng.sp)))
-    flat = [p for _, parts in todo for p in parts]
-    translated: list[str] = []
-    async with _LOCK:  # CTranslate2 on CPU: one batch at a time
-        for j in range(0, len(flat), BATCH):
-            translated += await asyncio.to_thread(eng.translate, flat[j : j + BATCH], src, tgt)
+            todo.append((i, []))
+    if not todo:
+        return results
+
+    def work() -> list[str]:
+        with manager.using("nllb"):
+            for n, (i, _) in enumerate(todo):
+                todo[n] = (i, _split_long(sentences[i], eng.sp))
+            flat = [p for _, parts in todo for p in parts]
+            done: list[str] = []
+            for j in range(0, len(flat), BATCH):
+                done += eng.translate(flat[j : j + BATCH], src, tgt)
+            return done
+
+    async with _LOCK:  # CTranslate2 on CPU: one job at a time; the lock is held until the thread has finished
+        translated = await manager.run_blocking(work)
     k = 0
     for i, parts in todo:
         joined = " ".join(translated[k : k + len(parts)])
@@ -165,7 +231,8 @@ _FENCE = re.compile(r"^```")
 _PREFIX = re.compile(r"^(\s*(?:#{1,6}\s+|[-*+]\s+|\d+[.)]\s+|>\s*)*)")
 _PROTECT = re.compile(r"`[^`\n]+`|https?://\S+|www\.\S+")
 _CITE = re.compile(r"\s*\[(\d+(?:\s*,\s*\d+)*)\]")
-_SENT = re.compile(r"(?<=[.!?។៕])\s+")
+# Khmer sentence ends (។ ៕) are usually written without a following space, so they split on their own.
+_SENT = re.compile(r"(?<=[.!?])\s+|(?<=[។៕])\s*")
 _END = re.compile(r"([.!?។៕:;]+)\s*$")
 
 

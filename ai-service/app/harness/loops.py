@@ -5,14 +5,28 @@ from __future__ import annotations
 from typing import Any
 
 
-def _tail_loop(window: str, cfg: dict[str, Any]) -> int | None:
-    """Return the repeat length L if the tail repeats ≥ maxRepeats times, else None."""
+def _tail_period(window: str, cfg: dict[str, Any]) -> int | None:
+    """The period P if the end of the window is a real loop: the same unit repeated back to back at least
+    `maxRepeats` times. Returns None otherwise.
+
+    Counting how often the tail occurs anywhere in the window (the old rule) also fired on ordinary answers whose
+    lines merely end alike, such as three bullets ending "not mentioned in the document." or three table rows with
+    the same last cell, and those answers were cut off after the first line.
+    """
+    n = len(window)
     for length in range(cfg["minRepeatLen"], cfg["maxRepeatLen"] + 1, cfg["repeatLenStep"]):
-        if len(window) < length * cfg["maxRepeats"]:
+        need = length * cfg["maxRepeats"]
+        if n < need:
             break
         tail = window[-length:]
-        if tail.strip() and window.count(tail) >= cfg["maxRepeats"]:
-            return length
+        if not tail.strip():
+            continue
+        prev = window.rfind(tail, 0, n - 1)  # previous occurrence (may overlap the tail)
+        if prev == -1:
+            continue
+        period = n - length - prev
+        if n >= need + period and window[-need:] == window[-need - period : -period]:
+            return period
     return None
 
 
@@ -33,7 +47,7 @@ def _same_line_loop(text: str, cfg: dict[str, Any]) -> bool:
 
 def detect_loop(text: str, cfg: dict[str, Any]) -> bool:
     window = text[-cfg["windowChars"] :]
-    return _tail_loop(window, cfg) is not None or _same_line_loop(window, cfg)
+    return _tail_period(window, cfg) is not None or _same_line_loop(window, cfg)
 
 
 class LoopWatcher:
@@ -52,15 +66,15 @@ class LoopWatcher:
 
 def cut_loop(text: str, cfg: dict[str, Any]) -> str:
     """Remove the repeated tail, keeping its first occurrence."""
-    window_start = max(0, len(text) - cfg["windowChars"])
-    window = text[window_start:]
-    length = _tail_loop(window, cfg)
-    if length is not None:
-        unit = window[-length:]
-        first = text.find(unit)
-        if first != -1:
-            # keep everything up to the end of the first repetition
-            return text[: first + length].rstrip()
+    period = _tail_period(text[-cfg["windowChars"] :], cfg)
+    if period is not None:
+        i = len(text) - period - 1
+        while i >= 0 and text[i] == text[i + period]:  # walk back to where the repetition starts
+            i -= 1
+        end = i + 1 + period
+        while end < len(text) and text[end] in ".!?។៕…":  # keep the sentence end of the copy that stays
+            end += 1
+        return text[:end].rstrip()
     lines = text.split("\n")
     out: list[str] = []
     for ln in lines:

@@ -14,7 +14,9 @@ from app.rules.models import Rules
 
 LESSON_HEADINGS = ("## Overview", "## Key ideas", "## Worked example", "## Check yourself")
 _URL = re.compile(r"https?://|\bwww\.", re.IGNORECASE)
-_FENCE = re.compile(r"^\s*```(?:json|JSON)?\s*\n?(.*?)\n?\s*```\s*$", re.DOTALL)
+# Possessive whitespace (`\s*+`) never gives characters back: a model that emits a long run of spaces after the
+# opening fence made the old pattern backtrack cubically (19 s for 4000 spaces) inside finalize.
+_FENCE = re.compile(r"^\s*+```(?:json|JSON)?+[ \t]*+\n?(.*?)\s*+```\s*+$", re.DOTALL)
 
 
 # ---------------------------------------------------------------- task input → final user block (§7.7)
@@ -324,7 +326,7 @@ def validate(r: Rules, schema_id: str, text: str, ti: dict[str, Any]) -> tuple[A
     return (None, sem[:5]) if sem else (data, [])
 
 
-_HEADING_LINE = re.compile(r"^[ \t]*[#*_ \t]*(?P<name>[^#*_\n:]+?)[ \t]*[*_]*:?[*_]*[ \t]*$")
+_HEADING_LINE = re.compile(r"^[#*_ \t]*+(?P<name>[^#*_\n:]{1,80}?)[ \t]*+[*_]*+:?[*_]*+[ \t]*+$")
 
 
 def fix_headings(text: str) -> str:

@@ -20,43 +20,47 @@ def strip_reasoning(text: str) -> str:
 
 
 class StreamReasoningFilter:
-    """Feeds raw chunks, returns only visible text (holds back a possible partial tag)."""
+    """Feeds raw chunks, returns only visible text (holds back a possible partial tag).
+
+    Works on the unprocessed remainder only. (It used to rescan everything received so far on every chunk, which is
+    quadratic: seconds of CPU on the event loop for a long answer or a long hidden reasoning block.)
+    """
 
     def __init__(self) -> None:
-        self.raw = ""
-        self.emitted = 0
+        self.buf = ""  # received but not yet decided
+        self.end: str | None = None  # closing tag we are waiting for while inside reasoning
 
     def feed(self, chunk: str) -> str:
-        self.raw += chunk
-        visible = self._visible(final=False)
-        new = visible[self.emitted :]
-        self.emitted = len(visible)
-        return new
+        self.buf += chunk
+        return self._step(final=False)
 
     def finish(self) -> str:
-        visible = self._visible(final=True)
-        new = visible[self.emitted :]
-        self.emitted = len(visible)
-        return new
+        return self._step(final=True)
 
-    def _visible(self, final: bool) -> str:
-        text = self.raw
-        out = []
-        i = 0
-        while i < len(text):
-            hit = None
-            for start, end in _PAIRS:
-                if text.startswith(start, i):
-                    hit = (start, end)
-                    break
-            if hit:
-                j = text.find(hit[1], i + len(hit[0]))
+    def _step(self, final: bool) -> str:
+        out: list[str] = []
+        while self.buf:
+            if self.end is not None:
+                j = self.buf.find(self.end)
                 if j == -1:
-                    break  # inside reasoning until the end (for now)
-                i = j + len(hit[1])
+                    keep = len(self.end) - 1  # the closing tag may be split across chunks
+                    self.buf = "" if final or not keep else self.buf[-keep:]
+                    break
+                self.buf, self.end = self.buf[j + len(self.end) :], None
                 continue
-            if not final and any(s.startswith(text[i:]) for s, _ in _PAIRS) and text[i] == "<":
+            i = self.buf.find("<")
+            if i == -1:
+                out.append(self.buf)
+                self.buf = ""
+                break
+            out.append(self.buf[:i])
+            self.buf = self.buf[i:]
+            hit = next(((s, e) for s, e in _PAIRS if self.buf.startswith(s)), None)
+            if hit:
+                self.buf, self.end = self.buf[len(hit[0]) :], hit[1]
+                continue
+            if not final and any(s.startswith(self.buf) for s, _ in _PAIRS):
                 break  # possible partial opening tag at the end: wait for more
-            out.append(text[i])
-            i += 1
+            out.append("<")
+            self.buf = self.buf[1:]
         return "".join(out)

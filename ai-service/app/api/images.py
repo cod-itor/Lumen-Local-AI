@@ -31,22 +31,26 @@ def _job(body: dict[str, Any]) -> dict[str, Any]:
     prompt = str(body.get("prompt") or "").strip()
     if not 1 <= len(prompt) <= 1000:
         raise ServiceError("VALIDATION_ERROR", "prompt must be 1–1000 characters.", 400)
-    width, height = int(body.get("width") or 1024), int(body.get("height") or 1024)
+    try:
+        width, height = int(body.get("width") or 1024), int(body.get("height") or 1024)
+        steps = int(body.get("steps") or 4)
+        seed = body.get("seed")
+        seed = int(seed) if seed is not None else None
+    except (TypeError, ValueError) as e:
+        raise ServiceError("VALIDATION_ERROR", "width, height, steps and seed must be numbers.", 400) from e
     if not (256 <= width <= 1536 and 256 <= height <= 1536 and width % 16 == 0 and height % 16 == 0):
         raise ServiceError("VALIDATION_ERROR", "width/height must be 256–1536 and multiples of 16.", 400)
-    steps = int(body.get("steps") or 4)
     if not 1 <= steps <= 8:
         raise ServiceError("VALIDATION_ERROR", "steps must be 1–8.", 400)
     outputs = [_inside(str(x)) for x in body.get("outputPaths") or []]
     if not 1 <= len(outputs) <= 4:
         raise ServiceError("VALIDATION_ERROR", "outputPaths needs 1–4 paths.", 400)
-    seed = body.get("seed")
     return {
         "prompt": prompt,
         "width": width,
         "height": height,
         "steps": steps,
-        "seed": int(seed) if seed is not None else None,
+        "seed": seed,
         "outputs": outputs,
     }
 

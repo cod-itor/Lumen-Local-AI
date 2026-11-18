@@ -59,7 +59,8 @@ public class EvalCaseTaskHandler implements TaskHandler {
         results.findByRunIdAndCaseId(run.getId(), cid).filter(x -> x.getError() == null).ifPresent(x -> {
             throw new ApiException(HttpStatus.CONFLICT, "CONFLICT", "This case already has a result.");
         });
-        if (!run.getProviderId().equals(r.providerId())) {
+        // providerId is null once the run's provider was deleted (FK SET NULL): a validation error, not an NPE.
+        if (!java.util.Objects.equals(run.getProviderId(), r.providerId())) {
             throw ApiException.validation("providerId", "Use the provider the test was started with.");
         }
         return new Target("EVAL_RUN", run.getId(), null, "run:" + run.getId());

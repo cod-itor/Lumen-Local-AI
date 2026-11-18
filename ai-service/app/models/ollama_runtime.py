@@ -9,6 +9,7 @@ import time
 from collections.abc import AsyncIterator
 from typing import Any
 
+import httpx
 from ollama import AsyncClient, ResponseError
 
 from app.config import get_settings
@@ -20,6 +21,7 @@ from app.state import rules
 log = logging.getLogger("lumen.ollama")
 
 Event = tuple[str, dict[str, Any]]
+_READ_TIMEOUT_S = 300.0
 
 
 class GenerationSlots:
@@ -50,7 +52,13 @@ def slots() -> GenerationSlots:
 def client() -> AsyncClient:
     global _client
     if _client is None:
-        _client = AsyncClient(host=get_settings().ollama_host)
+        # The library default is no timeout at all: a hung Ollama (stuck model load, swapping machine) held a
+        # generation slot forever. `read` is the longest silence between chunks, which includes loading the model
+        # and reading a long prompt before the first token.
+        _client = AsyncClient(
+            host=get_settings().ollama_host,
+            timeout=httpx.Timeout(connect=5.0, read=_READ_TIMEOUT_S, write=30.0, pool=10.0),
+        )
     return _client
 
 
@@ -171,7 +179,11 @@ async def generate(req: dict[str, Any]) -> AsyncIterator[Event]:
         retry = e.status_code >= 500 if e.status_code else True
         yield "error", {"code": "MODEL_ERROR", "message": "The host model failed to answer.", "retryable": retry}
         return
-    except (ConnectionError, OSError) as e:
+    except httpx.TimeoutException as e:
+        log.warning("Ollama timed out: %s", type(e).__name__)
+        yield "error", {"code": "MODEL_ERROR", "message": "The host model took too long to answer.", "retryable": True}
+        return
+    except (ConnectionError, OSError, httpx.HTTPError) as e:  # httpx errors are not OSError subclasses
         log.warning("Ollama unreachable: %s", e)
         yield "error", {"code": "MODEL_UNAVAILABLE", "message": "The host model is not reachable.", "retryable": True}
         return

@@ -1,5 +1,6 @@
 package com.learnai.controller;
 
+import com.learnai.ratelimit.RateLimit;
 import com.learnai.dto.request.CreateEvalRunRequest;
 import com.learnai.dto.response.EvalDtos.EvalRunDetailDto;
 import com.learnai.dto.response.EvalDtos.EvalRunDto;
@@ -42,6 +43,7 @@ public class EvalController {
 
     @PostMapping("/runs")
     @ResponseStatus(HttpStatus.CREATED)
+    @RateLimit("evals.create")
     @Operation(summary = "Start a Model Test run (the frontend then runs each case as an EVAL_CASE turn)")
     public EvalRunDto create(@AuthenticationPrincipal CurrentUser user, @Valid @RequestBody CreateEvalRunRequest r) {
         return evals.create(user.id(), r);

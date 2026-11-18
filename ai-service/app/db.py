@@ -15,8 +15,12 @@ _pool: AsyncConnectionPool | None = None
 async def _configure(conn: AsyncConnection) -> None:
     try:
         await register_vector_async(conn)
-    except Exception:  # noqa: BLE001 — the vector type exists only after the backend's Flyway migration ran
+    except Exception:
+        # The vector type exists only after the backend's Flyway migration ran. Raising makes the pool discard this
+        # connection and try again later; keeping it (as before) left an unregistered connection in the pool for an
+        # hour, and every ingest and search on it failed until a restart.
         log.warning("pgvector type not found yet; run the backend once so Flyway creates the schema")
+        raise
 
 
 async def open_pool(url: str) -> AsyncConnectionPool:

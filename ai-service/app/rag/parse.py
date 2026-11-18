@@ -71,15 +71,28 @@ def _key(line: str) -> str:
     return re.sub(r"\d+", "#", line.strip().lower())
 
 
+_EDGE = 3  # a header or footer sits in the first or last few lines of a page
+
+
+def _edge_lines(page: str) -> set[int]:
+    """Indexes of the first and last `_EDGE` non-empty lines: only these can be a running header or footer. (Looking
+    at every line deleted table cells and labels that repeat in the body of each page.)"""
+    idx = [i for i, line in enumerate(page.split("\n")) if line.strip()]
+    return set(idx[:_EDGE]) | set(idx[-_EDGE:])
+
+
 def clean(pages: list[str], guardrails: dict | None = None) -> list[str]:
     """Remove repeated headers/footers (≥ 4 pages), join hyphenated breaks and wrapped lines, normalize."""
+    pages = [p.replace("\r\n", "\n").replace("\r", "\n") for p in pages]
     repeated: set[str] = set()
     if len(pages) >= 4:
-        counts = Counter(k for p in pages for k in {_key(line) for line in p.split("\n") if line.strip()})
+        counts = Counter(k for p in pages for k in {_key(p.split("\n")[i]) for i in _edge_lines(p)})
         repeated = {k for k, c in counts.items() if c >= 0.5 * len(pages)}
     out = []
     for p in pages:
-        lines = [line for line in p.replace("\r\n", "\n").replace("\r", "\n").split("\n") if _key(line) not in repeated]
+        all_lines = p.split("\n")
+        edge = _edge_lines(p) if repeated else set()
+        lines = [line for i, line in enumerate(all_lines) if not (i in edge and _key(line) in repeated)]
         text = re.sub(r"(\w)-\n(\w)", r"\1\2", "\n".join(lines))
         paras = re.split(r"\n\s*\n", text)
         joined = []

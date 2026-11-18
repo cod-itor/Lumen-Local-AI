@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import re
+import threading
 from collections import deque
 from dataclasses import dataclass, field
 from functools import lru_cache
@@ -16,6 +17,7 @@ from typing import Any
 import numpy as np
 
 from app.config import get_settings
+from app.models import manager
 
 log = logging.getLogger(__name__)
 
@@ -73,32 +75,50 @@ def khmer_available() -> bool:
     return (get_settings().whisper_km_model_dir / "model.bin").is_file()
 
 
-@lru_cache(maxsize=2)
-def _model(kind: str) -> Any:
-    from faster_whisper import WhisperModel
+_models: dict[str, Any] = {}
+_models_lock = threading.Lock()
 
-    path = en_model_dir() if kind == "EN" else get_settings().whisper_km_model_dir
-    log.info("loading whisper %s from %s", kind, path)
-    return WhisperModel(str(path), device="cpu", compute_type="int8", cpu_threads=CPU_THREADS)
+
+def _unload_models() -> None:
+    with _models_lock:
+        _models.clear()
+    _vad_session.cache_clear()
+
+
+manager.register("whisper", _unload_models)
+
+
+def _model(kind: str) -> Any:
+    """Blocking on first use (model load). Unloaded again by the idle manager."""
+    with _models_lock:
+        if kind not in _models:
+            from faster_whisper import WhisperModel
+
+            path = en_model_dir() if kind == "EN" else get_settings().whisper_km_model_dir
+            log.info("loading whisper %s from %s", kind, path)
+            _models[kind] = WhisperModel(str(path), device="cpu", compute_type="int8", cpu_threads=CPU_THREADS)
+        return _models[kind]
 
 
 def transcribe(audio: np.ndarray, kind: str, language: str | None, beam_size: int) -> tuple[str, str]:
     """Blocking; returns (text, language)."""
-    segments, info = _model(kind).transcribe(
-        audio,
-        language=language,
-        beam_size=beam_size,
-        vad_filter=False,
-        condition_on_previous_text=False,
-    )
-    text = " ".join(s.text.strip() for s in segments).strip()
+    with manager.using("whisper"):
+        segments, info = _model(kind).transcribe(
+            audio,
+            language=language,
+            beam_size=beam_size,
+            vad_filter=False,
+            condition_on_previous_text=False,
+        )
+        text = " ".join(s.text.strip() for s in segments).strip()  # segments is lazy: decode while marked busy
     lang = info.language or (language or "en")
     return (_KM_GAP.sub("", text) if lang == "km" else text), lang
 
 
 def detect(audio: np.ndarray) -> tuple[str, float]:
     """Whisper language detection with the English small model → (language, probability)."""
-    lang, prob, _ = _model("EN").detect_language(audio)
+    with manager.using("whisper"):
+        lang, prob, _ = _model("EN").detect_language(audio)
     return lang, float(prob)
 
 

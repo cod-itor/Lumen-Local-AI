@@ -59,6 +59,7 @@ public class DocumentServiceImpl implements DocumentService {
     private final DocumentRepository documents;
     private final com.learnai.repository.ImageRepository images;
     private final JobRepository jobs;
+    private final com.learnai.jobs.JobService jobService;
     private final FileStorage storage;
     private final AppProperties props;
     private final AiServiceClient ai;
@@ -209,6 +210,15 @@ public class DocumentServiceImpl implements DocumentService {
     @Override
     public void delete(UUID userId, UUID id) {
         Document d = own(userId, id);
+        // Stop an ingest that is still running for this document. Before, it kept parsing and embedding, held one
+        // of the ingest slots, and could write the deleted document's page texts back to disk.
+        for (UUID jobId : jobs.openIngestJobs(userId, id.toString())) {
+            try {
+                jobService.cancel(userId, jobId);
+            } catch (ApiException e) {
+                log.debug("ingest job {} finished before it could be cancelled", jobId);
+            }
+        }
         try {
             ai.deleteDocumentChunks(id);
         } catch (AiServiceException e) {

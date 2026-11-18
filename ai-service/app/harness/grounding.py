@@ -25,7 +25,6 @@ from app.harness.sentences import (
 )
 from app.models.embeddings import dot, embed, query_text
 
-_ADJ_CITES = re.compile(r"\](\s*)\[")
 _QUOTE = re.compile(r"\"([^\"]+)\"|“([^”]+)”|«([^»]+)»")
 _PUNCT = re.compile(r"[^\w\s]", re.UNICODE)
 _END_PUNCT = re.compile(r"([.!?។៕:;]+)\s*$")
@@ -57,35 +56,53 @@ def _norm_quote(s: str) -> str:
     return " ".join(_PUNCT.sub(" ", s.lower()).split())
 
 
+def _numbers(group: str) -> list[int]:
+    out = []
+    for x in re.findall(r"\d+", group):
+        out.append(int(x) if len(x) <= 6 else -1)  # an absurdly long number is simply not a source
+    return out
+
+
 def _cites(sentence: str, count: int) -> list[int]:
     out: list[int] = []
     for m in CITATION.finditer(sentence):
-        for x in m.group(1).split(","):
-            n = int(x.strip())
+        for n in _numbers(m.group(1)):
             if 1 <= n <= count and n not in out:
                 out.append(n)
     return out
 
 
+_CODE = re.compile(r"```.*?(?:```|\Z)|`[^`\n]+`", re.DOTALL)
+_ONE = r"\[\d+(?:\s*,\s*\d+)*\]"
+# A run of citations: `[1][2]`, `[1] [3]`. Not preceded by a letter or digit, so `m[0][1]` in prose is left alone.
+_CITE_RUN = re.compile(rf"([ \t]*)(?<!\w)({_ONE}(?:[ \t]*{_ONE})*)")
+
+
 def remove_invalid(text: str, count: int) -> tuple[str, int]:
-    """Step 1–2: `[1][2]` → `[1, 2]`; numbers outside 1..count are removed."""
-    text = _ADJ_CITES.sub(", ", text) if "][" in text.replace(" ", "") else text
+    """Step 1–2: `[1][2]` → `[1, 2]`; numbers outside 1..count are removed. Code (fenced or inline) is never
+    touched: the old version rewrote `m[0][1]` to `m[1]` inside code blocks and re-spaced `x ? a : b`."""
     removed = 0
 
     def fix(m: re.Match[str]) -> str:
         nonlocal removed
-        keep = []
-        for x in m.group(1).split(","):
-            n = int(x.strip())
+        keep: list[int] = []
+        for n in _numbers(m.group(2)):
             if 1 <= n <= count:
                 if n not in keep:
                     keep.append(n)
             else:
                 removed += 1
-        return f"[{', '.join(map(str, keep))}]" if keep else ""
+        # A citation that disappears takes the space before it along ("fact [9]." → "fact.").
+        return f"{m.group(1)}[{', '.join(map(str, keep))}]" if keep else ""
 
-    text = CITATION.sub(fix, text)
-    return re.sub(r"[ \t]+([.,!?;:])", r"\1", text), removed
+    out: list[str] = []
+    last = 0
+    for code in _CODE.finditer(text):
+        out.append(_CITE_RUN.sub(fix, text[last : code.start()]))
+        out.append(code.group(0))
+        last = code.end()
+    out.append(_CITE_RUN.sub(fix, text[last:]))
+    return "".join(out), removed
 
 
 def _is_factual(s: str, cfg: dict[str, Any], meta: list[re.Pattern[str]], abstain: str | None) -> bool:

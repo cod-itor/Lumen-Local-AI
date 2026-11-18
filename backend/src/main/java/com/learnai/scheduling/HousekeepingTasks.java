@@ -6,6 +6,8 @@ import com.learnai.repository.RefreshTokenRepository;
 import com.learnai.repository.TurnMetricsRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.boot.context.event.ApplicationReadyEvent;
+import org.springframework.context.event.EventListener;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -26,6 +28,19 @@ public class HousekeepingTasks {
     private final RefreshTokenRepository refreshTokens;
     private final TurnOutcomeService outcomes;
     private final TransactionTemplate tx;
+
+    /**
+     * After a restart no runner exists for turns that were preparing, generating or finalizing. They used to keep
+     * their chat locked ("Another request for this item is still running") for up to 15 minutes; end them now.
+     * READY and AWAITING_APPROVAL turns wait for the browser and still work, so they are left alone.
+     */
+    @EventListener(ApplicationReadyEvent.class)
+    public void failInterruptedTurns() {
+        List<UUID> ids = tx.execute(s -> turns.failInterruptedTurns());
+        if (ids == null || ids.isEmpty()) return;
+        for (UUID id : ids) outcomes.onTerminal(id);
+        log.warn("{} turn(s) were interrupted by a restart and were closed", ids.size());
+    }
 
     @Scheduled(fixedDelay = 60_000, initialDelay = 30_000)
     public void expireTurns() {

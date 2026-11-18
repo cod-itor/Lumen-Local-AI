@@ -183,6 +183,13 @@ public class LearningService {
         LearningStep step = steps.findById(q.getStepId()).orElseThrow(() -> ApiException.notFound("step"));
         LearningPath p = paths.findForUpdate(step.getPathId()).orElseThrow(() -> ApiException.notFound("path"));
         step = steps.findById(step.getId()).orElseThrow();
+        // One attempt per quiz: the result reveals every correct answer, so a second submit of the same quiz was a
+        // guaranteed 100 % that unlocked the next step. A retake is a new quiz (API_CONTRACT: new QUIZ task). The
+        // path row lock above makes this check safe against two submits at once.
+        if (attempts.existsByQuizId(q.getId())) {
+            throw new ApiException(HttpStatus.CONFLICT, "CONFLICT",
+                    "This quiz was already answered. Start a new quiz to try again.");
+        }
         List<QuizItemResult> results = new ArrayList<>();
         int correct = 0;
         for (int i = 0; i < qs.size(); i++) {

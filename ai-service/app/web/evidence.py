@@ -124,7 +124,11 @@ async def _fetch_page(url: str, title_hint: str, published: str | None, r: Rules
         return []
     if page.status != 200 or page.content_type not in w["allowedContentTypes"]:
         return []
-    ex = await extract(page.body, page.charset, page.content_type, page.url)
+    try:
+        ex = await extract(page.body, page.charset, page.content_type, page.url)
+    except Exception as e:  # noqa: BLE001 — one unreadable page must not fail the whole search
+        log.info("skip %s: extract failed (%s)", site_of(url), type(e).__name__)
+        return []
     if not ex:
         return []
     text = normalize(ex["text"], r.guardrails)
@@ -184,7 +188,7 @@ async def gather(query: str, results: list[dict[str, Any]], r: Rules) -> WebEvid
     for res in results:
         url = res["url"]
         key = norm_url(url)
-        if key in seen or not _allowed(url, r):
+        if not key or key in seen or not _allowed(url, r):
             continue
         site = site_of(url)
         if per_domain.get(site, 0) >= int(w["maxPerDomain"]):
@@ -194,7 +198,10 @@ async def gather(query: str, results: list[dict[str, Any]], r: Rules) -> WebEvid
         picked.append(res)
         if len(picked) >= int(w["maxPagesToFetch"]):
             break
-    pages = await asyncio.gather(*[_fetch_page(p["url"], p["title"], p.get("publishedDate"), r) for p in picked])
+    fetched = await asyncio.gather(
+        *[_fetch_page(p["url"], p["title"], p.get("publishedDate"), r) for p in picked], return_exceptions=True
+    )
+    pages = [p if isinstance(p, list) else [] for p in fetched]  # a page that fails in any way is just skipped
     ev = WebEvidence(pages=sum(1 for p in pages if p))
     if not any(pages):
         return ev

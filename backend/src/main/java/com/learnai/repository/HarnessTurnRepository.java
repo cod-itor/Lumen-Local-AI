@@ -47,6 +47,14 @@ public interface HarnessTurnRepository extends JpaRepository<HarnessTurn, UUID> 
             RETURNING id""", nativeQuery = true)
     List<UUID> failStuckTurns(Instant cutoff);
 
+    /** Turns a server process was driving when it stopped: nothing will ever finish them. */
+    @Query(value = """
+            UPDATE harness_turns SET status = 'FAILED', error_code = 'AI_SERVICE_UNAVAILABLE', completed_at = now(),
+                   updated_at = now()
+             WHERE status IN ('PREPARING', 'GENERATING', 'FINALIZING')
+            RETURNING id""", nativeQuery = true)
+    List<UUID> failInterruptedTurns();
+
     @Modifying
     @Query(value = "UPDATE harness_turns SET prepared_messages = NULL WHERE prepared_messages IS NOT NULL "
             + "AND created_at < :cutoff", nativeQuery = true)

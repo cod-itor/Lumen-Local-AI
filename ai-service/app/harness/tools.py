@@ -6,7 +6,6 @@ The calculator never uses `eval`: expressions go through a whitelist `ast` walk 
 from __future__ import annotations
 
 import ast
-import math
 import re
 from dataclasses import dataclass
 from datetime import date, datetime
@@ -82,6 +81,10 @@ class Calc:
     numeric: bool
 
 
+#: Largest numerator/denominator the calculator will build (about 1200 decimal digits).
+_MAX_BITS = 4096
+
+
 def find_expressions(text: str, cfg: dict[str, Any]) -> list[Calc]:
     m = _Mapped(text)
     for pat, rep in _WORDS:
@@ -152,8 +155,13 @@ def evaluate(expr: str, cfg: dict[str, Any]) -> tuple[str | None, bool]:
     max_mag = Fraction(Decimal(str(cfg["maxMagnitude"])))
     getcontext().prec = 40
 
+    def bits(v: Fraction | Decimal) -> int:
+        return max(v.numerator.bit_length(), v.denominator.bit_length()) if isinstance(v, Fraction) else 0
+
     def check(v: Fraction | Decimal) -> Fraction | Decimal:
-        if abs(v) > max_mag:
+        # Size, not only magnitude: (((10^-64)^64)^64)^64 is a tiny number with an astronomically long
+        # denominator, and computing it froze the whole service.
+        if abs(v) > max_mag or bits(v) > _MAX_BITS:
             raise _TooLarge
         return v
 
@@ -176,6 +184,8 @@ def evaluate(expr: str, cfg: dict[str, Any]) -> tuple[str | None, bool]:
                 if isinstance(b, Fraction) and b.denominator == 1 and isinstance(a, Fraction):
                     if a == 0 and b < 0:
                         raise _DivZero
+                    if bits(a) * abs(int(b)) > _MAX_BITS:  # decided before the power is computed
+                        raise _TooLarge
                     return check(a ** int(b))
                 if num(a) < 0:
                     raise _Reject  # complex result
@@ -223,7 +233,10 @@ def fmt(v: Fraction | Decimal, digits: int) -> str:
         return str(int(d))
     if d == 0:
         return "0"
-    exp = math.floor(math.log10(abs(float(d))))
+    exp = d.adjusted()  # exponent of the leading digit; float(d) underflowed to 0 for very small results
+    if exp < -15:  # 0.000…0001 with hundreds of zeros is unreadable: write 1e-384
+        mant = format(d.scaleb(-exp).quantize(Decimal(1).scaleb(1 - digits)), "f")
+        return f"{mant.rstrip('0').rstrip('.') if '.' in mant else mant}e{exp}"
     q = Decimal(1).scaleb(exp - digits + 1)
     s = format(d.quantize(q), "f")
     s = s.rstrip("0").rstrip(".") if "." in s else s

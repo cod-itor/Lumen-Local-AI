@@ -65,9 +65,12 @@ async def voice_stream(ws: WebSocket) -> None:
 
 
 async def _session(ws: WebSocket) -> None:
-    start = await ws.receive_text()
-    msg = json.loads(start)
-    if msg.get("type") != "start" or int(msg.get("sampleRate") or 16000) != stt.SR:
+    try:
+        msg = json.loads(await ws.receive_text())
+        rate = int(msg.get("sampleRate") or 16000)
+    except (ValueError, KeyError, AttributeError, TypeError):  # not JSON, not an object, or a binary first frame
+        msg, rate = {}, 0
+    if msg.get("type") != "start" or rate != stt.SR:
         await _send(ws, {"type": "error", "code": "INTERNAL_ERROR", "message": "Send start with sampleRate 16000."})
         await ws.close(code=1008)
         return
@@ -121,22 +124,27 @@ async def _session(ws: WebSocket) -> None:
             if text:
                 await _send(ws, {"type": "final", "text": text, "language": language})
 
-    while True:
-        m = await ws.receive()
-        if m.get("type") == "websocket.disconnect":
-            raise WebSocketDisconnect(m.get("code") or 1000)
-        if m.get("bytes") is not None:
-            for action in u.feed(m["bytes"]):
-                if action == "final":
-                    await final()
-                elif partial_task is None or partial_task.done():
-                    partial_task = asyncio.create_task(partial())
-        elif m.get("text") is not None:
-            if json.loads(m["text"]).get("type") == "stop":
-                if u.speaking or u.speech:
-                    await final()
-                await ws.close(code=1000)
-                return
+    try:
+        while True:
+            m = await ws.receive()
+            if m.get("type") == "websocket.disconnect":
+                raise WebSocketDisconnect(m.get("code") or 1000)
+            if m.get("bytes") is not None:
+                for action in u.feed(m["bytes"]):
+                    if action == "final":
+                        await final()
+                    elif partial_task is None or partial_task.done():
+                        partial_task = asyncio.create_task(partial())
+            elif m.get("text") is not None:
+                if json.loads(m["text"]).get("type") == "stop":
+                    if u.speaking or u.speech:
+                        await final()
+                    await ws.close(code=1000)
+                    return
+    finally:
+        # Without this a partial transcription kept running (and then wrote to a closed socket) after the client left.
+        if partial_task and not partial_task.done():
+            partial_task.cancel()
 
 
 @router.post("/voice/tts", dependencies=[Depends(require_internal_token)])

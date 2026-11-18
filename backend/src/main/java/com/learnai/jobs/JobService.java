@@ -84,7 +84,9 @@ public class JobService {
             throw new ApiException(HttpStatus.CONFLICT, "CONFLICT", "This job already finished.");
         }
         if (j.getStatus() == JobStatus.QUEUED) {
-            int n = tx.execute(s -> jobs.finishIfOpen(id, JobStatus.CANCELLED.name(), UPLOAD_CANCELLED));
+            // QUEUED only: if the runner claimed the job between our read and this update, fall through and ask the
+            // running handler to stop (before, the row said CANCELLED while the ingest ran on and set READY).
+            int n = tx.execute(s -> jobs.cancelQueued(id, UPLOAD_CANCELLED));
             if (n > 0) {
                 failDocument(j, UPLOAD_CANCELLED);
                 Job done = jobs.findById(id).orElseThrow();

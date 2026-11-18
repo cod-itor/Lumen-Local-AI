@@ -7,6 +7,7 @@ both the guard profile asks for them and the owner turned them on in .env; other
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -14,6 +15,33 @@ from app.rules.models import Rules
 
 FIRST_PERSON = re.compile(r"\b(i|i'm|i am|im|me|my|myself)\b|ខ្ញុំ", re.IGNORECASE | re.UNICODE)
 _PUNCT = re.compile(r"[^\w\s]", re.UNICODE)
+_SPACES = re.compile(r"\s+")
+#: Cyrillic and Greek letters that look like Latin ones (used to dodge keyword rules: "bоmb" with a Cyrillic о).
+_LOOKALIKES = str.maketrans(
+    "асеорхуіјѕԁԛԝкмтнвАВСЕНІЈКМОРЅТХУαβγεικνορτυχΑΒΕΖΗΙΚΜΝΟΡΤΥΧ",
+    "aceopxyijsdqwkmthbABCEHIJKMOPSTXYaByeikvoptuxABEZHIKMNOPTYX",
+)
+#: Longest text the masking patterns run on (they are quadratic on adversarial input; the excerpt is 200 chars).
+_MASK_INPUT_CHARS = 2000
+
+
+def fold(text: str) -> str:
+    """Copy used only for rule matching: compatibility forms (fullwidth, ligatures) and look-alike letters become
+    plain Latin, and every whitespace run (line breaks included) becomes one space, so a phrase split over two lines
+    or written in look-alike letters still matches. The text shown to the model is never changed."""
+    return _SPACES.sub(" ", unicodedata.normalize("NFKC", text).translate(_LOOKALIKES)).strip()
+
+
+def _variants(texts: list[str]) -> list[str]:
+    """Each text plus its folded copy (the original stays: a few patterns rely on line starts)."""
+    out: list[str] = []
+    for t in texts:
+        if not t:
+            continue
+        for v in (t, fold(t)):
+            if v and v not in out:
+                out.append(v)
+    return out
 
 
 @dataclass
@@ -49,12 +77,13 @@ def category_action(r: Rules, category: str, profile: str) -> str:
 def rule_hits(r: Rules, texts: list[str], stage: str) -> list[tuple[str, str]]:
     """(category, rule id) for every regex rule of this stage that matches any of the texts."""
     out: list[tuple[str, str]] = []
+    variants = _variants(texts)
     for rule in r.guardrails.get("rules") or []:
         if rule["stage"] not in (stage, "BOTH"):
             continue
         pats = r.patterns.get(f"guard.rule.{rule['id']}", [])
         excepts = r.patterns.get(f"guard.except.{rule['id']}", [])
-        hit = any(p.search(t) and not any(e.search(t) for e in excepts) for p in pats for t in texts if t)
+        hit = any(p.search(t) and not any(e.search(t) for e in excepts) for p in pats for t in variants)
         if hit:
             out.append((rule["category"], rule["id"]))
     return out
@@ -62,9 +91,10 @@ def rule_hits(r: Rules, texts: list[str], stage: str) -> list[tuple[str, str]]:
 
 def injection_score(r: Rules, text: str) -> tuple[float, str | None]:
     best, best_id = 0.0, None
+    variants = _variants([text])
     for item in (r.guardrails.get("injection") or {}).get("patterns") or []:
         pats = r.patterns.get(f"guard.injection.{item['id']}", [])
-        if any(p.search(text) for p in pats) and float(item["weight"]) > best:
+        if any(p.search(t) for p in pats for t in variants) and float(item["weight"]) > best:
             best, best_id = float(item["weight"]), item["id"]
     return best, best_id
 
@@ -72,6 +102,7 @@ def injection_score(r: Rules, text: str) -> tuple[float, str | None]:
 def mask(r: Rules, text: str) -> str:
     """Log excerpt: emails, phones and long numbers masked, then cut (GUARDRAILS.md §11)."""
     cfg = r.guardrails.get("logMasking") or {}
+    text = text[:_MASK_INPUT_CHARS]
     for item in cfg.get("patterns") or []:
         for p in r.patterns.get(f"guard.mask.{item['name']}", []):
             text = p.sub(item["replace"], text)
@@ -130,11 +161,11 @@ async def check_input(r: Rules, text: str, model_text: str, profile: str, kind: 
     if kind == "IMAGE_PROMPT":  # §4.4
         pol = r.guardrails.get("imagePolicy") or {}
         for i, item in enumerate(pol.get("blockPatterns") or []):
-            if any(p.search(t) for p in r.patterns.get(f"guard.image.{i}", []) for t in texts):
+            if any(p.search(t) for p in r.patterns.get(f"guard.image.{i}", []) for t in _variants(texts)):
                 hits.append((item["category"], f"image_{item['category']}"))
         if profile == "STRICT":
             for src in pol.get("strictExtra") or []:
-                if any(re.search(src, t, re.IGNORECASE | re.UNICODE) for t in texts):
+                if any(re.search(src, t, re.IGNORECASE | re.UNICODE) for t in _variants(texts)):
                     hits.append(("graphic_horror", "image_strict_extra"))
                     break
 

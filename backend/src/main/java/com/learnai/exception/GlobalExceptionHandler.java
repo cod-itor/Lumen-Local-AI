@@ -3,19 +3,24 @@ package com.learnai.exception;
 import com.learnai.dto.response.ErrorResponse;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.validation.FieldError;
+import org.springframework.web.HttpMediaTypeNotAcceptableException;
 import org.springframework.web.HttpMediaTypeNotSupportedException;
 import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.MissingRequestCookieException;
+import org.springframework.web.bind.ServletRequestBindingException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.method.annotation.HandlerMethodValidationException;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import org.springframework.web.multipart.MaxUploadSizeExceededException;
+import org.springframework.web.multipart.MultipartException;
+import org.springframework.web.multipart.support.MissingServletRequestPartException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 import java.time.Instant;
@@ -47,8 +52,12 @@ public class GlobalExceptionHandler {
                 Map.of("fields", fields)));
     }
 
+    // ServletRequestBindingException covers a missing required parameter, header or cookie; without these a
+    // request that merely forgot `file` or `sessionId` came back as 500 INTERNAL_ERROR with a logged stack trace.
     @ExceptionHandler({HttpMessageNotReadableException.class, MethodArgumentTypeMismatchException.class,
-            HandlerMethodValidationException.class, MissingRequestCookieException.class})
+            HandlerMethodValidationException.class, MissingRequestCookieException.class,
+            ServletRequestBindingException.class, MissingServletRequestPartException.class,
+            MultipartException.class, HttpMediaTypeNotAcceptableException.class})
     ResponseEntity<ErrorResponse> unreadable(Exception e, HttpServletRequest req) {
         return ResponseEntity.badRequest().body(body(HttpStatus.BAD_REQUEST, "VALIDATION_ERROR",
                 "The request is not valid.", req, null));
@@ -70,6 +79,15 @@ public class GlobalExceptionHandler {
     ResponseEntity<ErrorResponse> notFound(Exception e, HttpServletRequest req) {
         return ResponseEntity.status(HttpStatus.NOT_FOUND).body(body(HttpStatus.NOT_FOUND, "NOT_FOUND",
                 "Not found.", req, null));
+    }
+
+    /** Two requests raced past a "does it exist" check and the database's unique or foreign key decided. */
+    @ExceptionHandler(DataIntegrityViolationException.class)
+    ResponseEntity<ErrorResponse> integrity(DataIntegrityViolationException e, HttpServletRequest req) {
+        log.warn("Data integrity conflict on {} {}: {}", req.getMethod(), req.getRequestURI(),
+                e.getMostSpecificCause().getClass().getSimpleName());
+        return ResponseEntity.status(HttpStatus.CONFLICT).body(body(HttpStatus.CONFLICT, "CONFLICT",
+                "This changed at the same time somewhere else. Please try again.", req, null));
     }
 
     @ExceptionHandler(Exception.class)

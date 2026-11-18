@@ -27,6 +27,11 @@ _BLOCKED_NETS = [
         "fc00::/7",
         "fe80::/10",
         "::ffff:0:0/96",
+        "::/96",  # IPv4-compatible (::127.0.0.1)
+        "64:ff9b::/96",  # NAT64
+        "2002::/16",  # 6to4
+        "fec0::/10",  # site-local (deprecated)
+        "ff00::/8",  # multicast
     )
 ]
 _BAD_SUFFIX = (".local", ".internal", ".localhost")
@@ -45,7 +50,7 @@ def is_public(addr: str) -> bool:
     ip = ipaddress.ip_address(addr)
     if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
         return is_public(str(ip.ipv4_mapped))
-    return not any(ip in net for net in _BLOCKED_NETS if net.version == ip.version)
+    return ip.is_global and not any(ip in net for net in _BLOCKED_NETS if net.version == ip.version)
 
 
 def _literal_ip(host: str) -> str | None:
@@ -155,7 +160,8 @@ async def safe_get(
                 if not chk.ok:
                     raise UrlBlocked(chk.reason or "URL_NOT_ALLOWED")
                 p = urlsplit(current)
-                ip = chk.addresses[0]
+                # IPv4 first: a dual-stack site whose first answer is IPv6 is unreachable on an IPv4-only network.
+                ip = sorted(chk.addresses, key=lambda a: ":" in a)[0]
                 ip_host = f"[{ip}]" if ":" in ip else ip
                 netloc = ip_host + (f":{p.port}" if p.port else "")
                 target = urlunsplit((p.scheme.lower(), netloc, p.path or "/", p.query, ""))

@@ -1,5 +1,6 @@
 package com.learnai.controller;
 
+import com.learnai.ratelimit.RateLimit;
 import com.learnai.dto.response.ChunkDto;
 import com.learnai.dto.response.DocumentDto;
 import com.learnai.dto.response.DocumentTextDto;
@@ -41,6 +42,7 @@ public class DocumentController {
 
     @PostMapping(consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     @ResponseStatus(HttpStatus.CREATED)
+    @RateLimit("documents.upload")
     public UploadResponse upload(@AuthenticationPrincipal CurrentUser user, @RequestParam("file") MultipartFile file) {
         return documents.upload(user.id(), file);
     }

@@ -106,9 +106,23 @@ async def status() -> dict:
             loaded = [{"name": m["name"], "sizeMb": round(m.get("size", 0) / 1_048_576)} for m in r.json()["models"]]
     except (httpx.HTTPError, ValueError, KeyError):
         pass
+    import sys
+
+    from app.models import manager, ollama_runtime
+
+    sl = ollama_runtime.slots()
+    flux = sys.modules.get("app.images.flux")  # imported only once an image job ran
+    lock = getattr(flux, "_lock", None)
+    waiters = len(getattr(lock, "_waiters", None) or []) if lock is not None else 0
     return {
         "loadedModels": loaded,
-        "queue": {"heavyJobsQueued": 0, "heavyJobRunning": False, "serverTurnsActive": 0, "serverTurnsQueued": 0},
+        "helperModels": manager.loaded(),  # NLLB / Whisper / rembg currently in memory (freed when idle)
+        "queue": {
+            "heavyJobsQueued": waiters,
+            "heavyJobRunning": bool(lock is not None and lock.locked()),
+            "serverTurnsActive": sl.active,
+            "serverTurnsQueued": len(sl.waiting),
+        },
     }
 
 

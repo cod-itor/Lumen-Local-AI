@@ -141,7 +141,9 @@ async def prepare(req: dict[str, Any]) -> AsyncIterator[Event]:
         if output_language != "EN" and not khmer_native:  # the app translates; the model must write English
             question = strip_language_request(question, r) or question
         if pure_follow_up and topic_q:
-            question = f"{topic_q}\n\n(Follow-up from the user: {model_input})"
+            # `question` (not the raw input): "answer in khmer" was stripped above, and passing it on told a model
+            # that cannot write Khmer to write Khmer. When nothing is left the topic alone is the question.
+            question = f"{topic_q}\n\n(Follow-up from the user: {question})" if question.strip() else topic_q
     answer_lang = answer_language(task, output_language, profile)
     if eval_case is not None and eval_case.raw.get("answerLanguage"):
         answer_lang = "Khmer" if eval_case.raw["answerLanguage"] == "KM_NATIVE" else "English"

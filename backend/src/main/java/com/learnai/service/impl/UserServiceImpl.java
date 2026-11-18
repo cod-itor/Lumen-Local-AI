@@ -3,6 +3,7 @@ package com.learnai.service.impl;
 import com.learnai.config.AppProperties;
 import com.learnai.entity.User;
 import com.learnai.exception.ApiException;
+import com.learnai.ratelimit.RateLimiter;
 import com.learnai.repository.UserRepository;
 import com.learnai.service.UserService;
 import lombok.RequiredArgsConstructor;
@@ -25,11 +26,13 @@ public class UserServiceImpl implements UserService {
     private final UserRepository users;
     private final PasswordEncoder passwordEncoder;
     private final AppProperties props;
+    private final RateLimiter rateLimiter;
 
     @Override
     @Transactional
     public void deleteAccount(UUID userId, String password) {
         User user = users.findById(userId).orElseThrow(ApiException::unauthenticated);
+        rateLimiter.check("auth.password", userId.toString()); // otherwise this endpoint is a free password oracle
         if (!passwordEncoder.matches(password, user.getPasswordHash())) {
             throw new ApiException(HttpStatus.UNAUTHORIZED, "INVALID_CREDENTIALS", "Incorrect password.");
         }

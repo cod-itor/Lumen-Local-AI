@@ -13,7 +13,7 @@ from app import db, state
 from app.api import evals, guard, harness, images, models, rag, system, translate, voice
 from app.config import get_settings
 from app.errors import install_error_handlers
-from app.models import ollama_runtime
+from app.models import manager, ollama_runtime
 from app.rules.loader import load_rules
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -34,10 +34,12 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
 
     asyncio.create_task(fixtures.warm_up())  # noqa: RUF006
     purger = asyncio.create_task(_purge_web_cache())
+    idler = asyncio.create_task(manager.idle_loop(s.idle_unload_minutes))
     try:
         yield
     finally:
         purger.cancel()
+        idler.cancel()
         await db.close_pool()
 
 

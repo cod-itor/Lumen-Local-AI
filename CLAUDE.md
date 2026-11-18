@@ -432,6 +432,47 @@ Plus: don't change `rules/` prompts or thresholds without running the Model Test
   Built-in demo login **`test` / `123`** (owner's choice; created on first sign-in in each browser, shown with a "Use it"
   button on the demo login page); the demo login accepts a non-email username (`demoLoginSchema`), the real login
   keeps the email rule and the real build contains neither.
+- 2026-11-18 — **Review and hardening of the AI service and backend** (owner: "find flaws, make it top notch"; seven
+  read-only reviewers, every finding checked before fixing). **Guard**: rules are matched against the text *and* a
+  folded copy (`guard/engine.fold`: NFKC, Cyrillic/Greek look-alikes → Latin, whitespace runs → one space), so a phrase
+  split by a line break, written fullwidth or with look-alike letters is caught; creative sexual content about a child
+  is never excepted (guardrails v5, new `csam_explicit` patterns; school-biology terms added to the education
+  exceptions). **Link policy** (`markdown_policy.py`) rewritten: protocol-relative URLs, nested brackets, reference
+  links, autolinks, `user@host` and backslash URLs, CommonMark-accurate code spans, bounded patterns; a bad port no
+  longer fails finalize. **URL safety**: `is_global` plus NAT64/6to4/IPv4-compatible ranges; IPv4 preferred when
+  pinning. **Web**: an unreadable page (unknown charset, extractor error) is skipped instead of failing the search.
+  **Harness**: calculator limits number size (`(((10^-64)^64)^64)^64` froze the service) and writes tiny results as
+  `1e-384`; loop detector needs back-to-back repeats (bullets ending alike were cut off); `languageRequestStrip` has
+  bounded whitespace (harness v8; one long run of spaces took minutes); `_FENCE` / `_HEADING_LINE` use possessive
+  quantifiers; evidence no longer counts against the question's core limit (RAG questions over ~200 characters were
+  shortened); citation clean-up skips code; streaming reasoning filter is linear; a pure "answer in khmer" follow-up
+  no longer tells the model to write Khmer. **Documents**: fast token estimate (regex counting, same numbers), no
+  chunk above the target (Chinese / endless tokens / sparse Khmer), no suffix-only overlap chunks, header/footer
+  removal only looks at the first and last 3 lines of a page, clean/chunk/file writes run in threads, stale page
+  files removed on re-ingest. **Models**: new `models/manager.py` — NLLB, Whisper + VAD and the rembg session unload
+  after `IDLE_UNLOAD_MINUTES` (the setting existed but nothing read it), `run_blocking` keeps a lock until the worker
+  thread has ended (a cancelled FLUX job could load a second copy); NLLB loads in a thread and a failed load is
+  retried; Khmer sentences split at `។` without a space and long ones are split between words (they were
+  truncated); Ollama client has timeouts (read 300 s) and `httpx` errors map to `MODEL_UNAVAILABLE`; a pooled DB
+  connection without the pgvector type is discarded; `/status` reports real queue numbers and loaded helper models.
+  **Backend**: missing parameter / file part / cookie → 400 (was 500), unique-key races → 409; register rejects
+  passwords over 72 bytes and maps a duplicate-email race to `EMAIL_TAKEN`; the 30 s refresh grace applies to the
+  same User-Agent only and refresh has a rate limit (`auth.refresh`); delete-account password checks are limited
+  (`auth.password`); the contract limits `documents.upload` and `evals.create` are now applied; a quiz accepts one
+  attempt (a second submit of the same quiz was a free 100 %); `savePrepared` locks the row; turns left
+  PREPARING / GENERATING / FINALIZING by a restart are failed at startup (chat was locked up to 15 min); the AI
+  stream idle timer counts keep-alive comments (a slow first token failed with `AI_TIMEOUT`); finalize timeout
+  60 → 180 s; cancelling a queued job no longer races the runner; deleting a document cancels its ingest job;
+  Flyway **V3** adds the missing indexes; `hibernate.default_batch_fetch_size: 50`. `AuthFlowIntegrationTest`
+  updated to the grace design (it had been failing since the grace was added). **Checks**: ai-service pytest
+  273 (68 new in `tests/test_hardening.py`), backend tests 3/3, end-to-end through the website 33/33, **Model Test
+  FULL 0.976**, safety with guardrails 1.0 (rules `rules-76b446a6927d`; fails: instr-one-sentence, json-quiz).
+  **Left as is on purpose** (hosting-only or risky): `.ip` rate limits trust `X-Forwarded-For` and share one bucket
+  behind the proxy; anyone can use up a known email's login bucket; the grace still lets a same-User-Agent replay
+  fork a session; DB transactions stay open across a few AI calls (learning create, image generate, eval create);
+  image files of a failed job are not cleaned; Model Test runs have no expiry; voice relay has no queue cap;
+  ADMIN comes from an unverified email (no admin endpoint exists); Swagger is public by default; storage quota is
+  check-then-act; projects list runs one count per project.
 
 ## 11. Known issues / gotchas
 
@@ -448,6 +489,8 @@ Plus: don't change `rules/` prompts or thresholds without running the Model Test
 - Open turns hold a `lock_key` (one per chat / learning path / Model Test run); always released on terminal states.
 - Non-MESSAGE tasks are English-only in v1.
 - JDK installed is 24; the build targets release 21. Maven is not installed globally — use `./mvnw`.
+- The owner's other projects use Lumen's ports when they run (ZolieAPI: 8080 and a database on 5433; InsightHub
+  frontend: 3000). Stop them before `./start.sh`, or the script reports "running" against the wrong app.
 - Port 5432 is used by another PostgreSQL on this Mac → Lumen's Docker Postgres is on **5433**:
   `DB_URL=jdbc:postgresql://localhost:5433/learnai`, `DATABASE_URL=postgresql://learnai:…@localhost:5433/learnai`.
 - Spring Boot 4 uses Jackson 3 (`tools.jackson.*`); `@SpringBootTest` needs `@AutoConfigureMockMvc`.

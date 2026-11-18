@@ -84,7 +84,12 @@ class AuthFlowIntegrationTest {
         Cookie newRefresh = rotated.getResponse().getCookie("refresh_token");
         assertThat(newRefresh.getValue()).isNotEqualTo(refresh.getValue());
 
+        // The same browser racing itself inside the 30 s grace (a reload, a second tab) keeps its login.
         mvc.perform(post("/api/auth/refresh").cookie(refresh).header("Origin", ORIGIN))
+                .andExpect(status().isOk());
+        // The same used token from another browser is reuse: the whole login ends.
+        mvc.perform(post("/api/auth/refresh").cookie(refresh).header("Origin", ORIGIN)
+                        .header("User-Agent", "SomewhereElse/1.0"))
                 .andExpect(status().isUnauthorized()).andExpect(jsonPath("$.code").value("REFRESH_REUSED"));
         mvc.perform(post("/api/auth/refresh").cookie(newRefresh).header("Origin", ORIGIN))
                 .andExpect(status().isUnauthorized()).andExpect(jsonPath("$.code").value("REFRESH_INVALID"));

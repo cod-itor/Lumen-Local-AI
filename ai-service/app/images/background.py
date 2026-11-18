@@ -11,6 +11,7 @@ from typing import Any
 
 from app.config import get_settings
 from app.errors import ServiceError
+from app.models import manager
 
 _ALLOWED = {"isnet-general-use", "birefnet-general"}
 _session: Any = None
@@ -25,17 +26,26 @@ def _remove(src: Path, dst: Path) -> dict[str, Any]:
     name = get_settings().rembg_model
     if name not in _ALLOWED:
         raise ServiceError("FEATURE_UNAVAILABLE", f"Background model {name} is not allowed.", 503)
-    if _session is None:
-        _session = new_session(name)
-    with Image.open(src) as im:
-        out = remove(im.convert("RGBA"), session=_session)
+    with manager.using("rembg"):
+        if _session is None:
+            _session = new_session(name)
+        with Image.open(src) as im:
+            out = remove(im.convert("RGBA"), session=_session)
     dst.parent.mkdir(parents=True, exist_ok=True)
     out.save(dst, format="PNG")
     return {"width": out.width, "height": out.height}
+
+
+def _unload() -> None:
+    global _session
+    _session = None
+
+
+manager.register("rembg", _unload)
 
 
 async def remove_background(src: Path, dst: Path) -> dict[str, Any]:
     if not await asyncio.to_thread(src.is_file):
         raise ServiceError("NOT_FOUND", "The image file is missing.", 404)
     async with _lock:
-        return await asyncio.to_thread(_remove, src, dst)
+        return await manager.run_blocking(_remove, src, dst)  # the slot stays taken until the thread ends

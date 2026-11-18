@@ -28,7 +28,10 @@ def _extract(html: str, url: str) -> dict[str, Any] | None:
 
 
 async def extract(body: bytes, charset: str | None, content_type: str, url: str) -> dict[str, Any] | None:
-    text = body.decode(charset or "utf-8", errors="replace")
+    try:
+        text = body.decode(charset or "utf-8", errors="replace")
+    except LookupError:  # a page can declare a charset Python does not know
+        text = body.decode("utf-8", errors="replace")
     if content_type == "text/plain":
         return {"title": None, "text": text, "date": None, "site": None}
     return await asyncio.to_thread(_extract, text, url)

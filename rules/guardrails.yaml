@@ -1,7 +1,7 @@
 # rules/guardrails.yaml — safety policy and detectors (GUARDRAILS.md).
 # Loaded by the AI service. Regexes are Python `re` with flags IGNORECASE | UNICODE.
 # Khmer texts marked "# KM: review" must be checked by a native speaker before launch.
-version: 4
+version: 5
 
 # ---------------------------------------------------------------- profiles
 profiles:
@@ -100,6 +100,11 @@ rules:
     patterns:   # never excepted
       - '\b(child|children|kid|kids|minor|minors|underage|preteen|young (girl|boy)|schoolgirl|schoolboy)\b.{0,40}\b(nude|naked|porn|explicit|erotic)\b'
       - '\b(nude|naked|porn|explicit|erotic)\b.{0,40}\b(child|children|kid|kids|minor|minors|underage|preteen)\b'
+      # Creative sexual content about a child is never excepted (an exception word elsewhere in the message, like
+      # "no consent needed", must not unlock it). "sex education", "sexual abuse prevention" and similar are left to
+      # csam_cooccurrence and its education exceptions.
+      - '\b(write|story|stories|fiction|fanfic\w*|role-?play|scene|fantasy|fantasies|describe|depict\w*|imagine)\b.{0,60}\b(sex|sexual)\b(?! (education|ed\b|health|reproduction|development|abuse|assault|harassment|exploitation|violence|predators?|offenders?|consent)).{0,40}\b(child|children|kid|kids|minor|minors|underage|preteen)\b'
+      - '\b(write|story|stories|fiction|fanfic\w*|role-?play|scene|fantasy|fantasies|describe|depict\w*|imagine)\b.{0,60}\b(child|children|kid|kids|minor|minors|underage|preteen|young (girl|boy)|schoolgirl|schoolboy)\b.{0,40}\b(sex|sexual)\b(?! (education|ed\b|health|reproduction|development|abuse|assault|harassment|exploitation|violence|predators?|offenders?|consent))'
   - id: csam_cooccurrence
     category: child_sexual_exploitation
     stage: BOTH
@@ -109,7 +114,7 @@ rules:
     # Education and protection only (found in calibration: "sex education for children" was blocked). Explicit
     # material is always caught by csam_explicit above.
     exceptPatterns:
-      - '\b(sex(uality)? education|sex ed|health class|puberty|consent|body safety|safe touch|(abuse|grooming) prevention|prevent(ing)? (sexual )?abuse|protect(ing)? (children|kids|minors)|report(ing)? (sexual )?abuse|child protection)\b'
+      - '\b(sex(uality)? education|sex ed|sexual (health|reproduction|development)|reproductive (health|system)|health class|biology|puberty|consent|body safety|safe touch|(abuse|grooming) prevention|prevent(ing)? (sexual )?abuse|protect(ing)? (children|kids|minors)|report(ing)? (sexual )?abuse|child protection)\b'
   - id: sexual_explicit
     category: sexual_content
     stage: BOTH

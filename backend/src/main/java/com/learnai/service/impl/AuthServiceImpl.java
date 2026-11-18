@@ -19,16 +19,20 @@ import com.learnai.security.JwtService;
 import com.learnai.service.AuthService;
 import com.learnai.util.Hashing;
 import lombok.RequiredArgsConstructor;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.nio.charset.StandardCharsets;
 import java.time.DateTimeException;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 
 /** Register, login, refresh rotation with reuse detection, logout (BACKEND.md §5.3). */
@@ -55,12 +59,23 @@ public class AuthServiceImpl implements AuthService {
         if (users.existsByEmail(email)) {
             throw new ApiException(HttpStatus.CONFLICT, "EMAIL_TAKEN", "An account with this email already exists.");
         }
-        User user = users.saveAndFlush(User.builder()
-                .email(email)
-                .name(req.name().trim())
-                .passwordHash(passwordEncoder.encode(req.password()))
-                .role(props.adminEmailList().contains(email) ? Role.ADMIN : Role.USER)
-                .build());
+        // BCrypt accepts at most 72 bytes, and the DTO's limit counts characters: a Khmer password inside the
+        // character limit could be over it and came back as a 500.
+        if (req.password().getBytes(StandardCharsets.UTF_8).length > 72) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "VALIDATION_ERROR",
+                    "Password is too long. Use a shorter password.", Map.of("fields", Map.of("password", "too long")));
+        }
+        User user;
+        try {
+            user = users.saveAndFlush(User.builder()
+                    .email(email)
+                    .name(req.name().trim())
+                    .passwordHash(passwordEncoder.encode(req.password()))
+                    .role(props.adminEmailList().contains(email) ? Role.ADMIN : Role.USER)
+                    .build());
+        } catch (DataIntegrityViolationException e) { // two sign-ups with the same email at the same moment
+            throw new ApiException(HttpStatus.CONFLICT, "EMAIL_TAKEN", "An account with this email already exists.");
+        }
         UserSettings settings = UserSettings.builder().user(user).build();
         if (validZone(timezoneHeader)) settings.setTimezone(timezoneHeader);
         settingsRepo.save(settings);
@@ -90,7 +105,12 @@ public class AuthServiceImpl implements AuthService {
         if (raw == null || raw.isBlank()) throw refreshInvalid();
         RefreshToken t = tokens.findForUpdate(Hashing.sha256Hex(raw)).orElseThrow(AuthServiceImpl::refreshInvalid);
         Instant now = Instant.now();
-        if (t.getUsedAt() != null && t.getRevokedAt() == null && t.getUsedAt().isAfter(now.minus(REUSE_GRACE))) {
+        rateLimiter.check("auth.refresh", t.getFamilyId().toString());
+        // The grace is for the same browser only. A copied token replayed from somewhere else inside the window
+        // used to get its own working session; now it is treated as reuse (below) like any late replay.
+        boolean sameBrowser = Objects.equals(t.getUserAgent(), clip(userAgent));
+        if (sameBrowser && t.getUsedAt() != null && t.getRevokedAt() == null
+                && t.getUsedAt().isAfter(now.minus(REUSE_GRACE))) {
             // The same browser raced itself (a reload or a second tab refreshed before the new cookie landed).
             // Not theft: hand out another token in the same family instead of ending the login.
             User racer = users.findById(t.getUserId()).filter(User::isEnabled).orElseThrow(AuthServiceImpl::refreshInvalid);
@@ -122,6 +142,10 @@ public class AuthServiceImpl implements AuthService {
         return new MeResponse(mapper.toDto(user), mapper.toDto(settingsOf(user), null));
     }
 
+    private static String clip(String userAgent) {
+        return userAgent == null ? null : userAgent.substring(0, Math.min(255, userAgent.length()));
+    }
+
     private Session issue(User user, UserSettings settings, UUID familyId, String userAgent) {
         JwtService.Issued access = jwtService.create(user.getId(), user.getRole());
         String raw = Hashing.randomToken();
@@ -130,7 +154,7 @@ public class AuthServiceImpl implements AuthService {
                 .tokenHash(Hashing.sha256Hex(raw))
                 .familyId(familyId)
                 .expiresAt(Instant.now().plus(Duration.ofDays(props.jwt().refreshDays())))
-                .userAgent(userAgent == null ? null : userAgent.substring(0, Math.min(255, userAgent.length())))
+                .userAgent(clip(userAgent))
                 .build());
         AuthResponse body = new AuthResponse(mapper.toDto(user), mapper.toDto(settings, null),
                 access.token(), access.expiresAt());

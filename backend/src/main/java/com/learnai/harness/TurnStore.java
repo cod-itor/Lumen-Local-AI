@@ -194,7 +194,9 @@ public class TurnStore {
 
     @Transactional
     public void savePrepared(UUID id, JsonNode context, JsonNode preparedMessages) {
-        HarnessTurn t = turns.findById(id).orElseThrow();
+        // Row-locked like every other write here: an unlocked read followed by a full-row save could write a stale
+        // status back over a cancel that committed in between, re-opening the turn and its chat lock.
+        HarnessTurn t = turns.findForUpdate(id).orElseThrow();
         t.setPrepareContext(context);
         t.setPreparedMessages(preparedMessages);
         turns.save(t);

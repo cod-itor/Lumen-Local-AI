@@ -33,6 +33,19 @@ public interface JobRepository extends JpaRepository<Job, UUID> {
              WHERE id = :id AND status IN ('QUEUED', 'RUNNING')""", nativeQuery = true)
     int finishIfOpen(UUID id, String status, String error);
 
+    @Query(value = """
+            SELECT id FROM jobs
+             WHERE user_id = :userId AND type = 'INGEST' AND status IN ('QUEUED', 'RUNNING')
+               AND payload ->> 'documentId' = :documentId""", nativeQuery = true)
+    List<UUID> openIngestJobs(UUID userId, String documentId);
+
+    /** Cancel only while still queued: 0 rows means the runner claimed the job in the meantime. */
+    @Modifying
+    @Query(value = """
+            UPDATE jobs SET status = 'CANCELLED', error = :error, finished_at = now(), updated_at = now()
+             WHERE id = :id AND status = 'QUEUED'""", nativeQuery = true)
+    int cancelQueued(UUID id, String error);
+
     @Modifying
     @Query(value = "UPDATE jobs SET progress = :progress, stage = :stage, updated_at = now() WHERE id = :id AND status = 'RUNNING'",
             nativeQuery = true)

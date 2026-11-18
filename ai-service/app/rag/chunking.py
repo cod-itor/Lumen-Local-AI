@@ -46,32 +46,58 @@ def _sentences(text: str, khmer_ends: list[str]) -> list[tuple[int, int]]:
     return spans
 
 
+def _greedy(s: str, bounds: list[int], target: int, harness: dict[str, Any]) -> list[tuple[int, int]]:
+    """Pack `s` into pieces of at most `target` tokens, cutting only at `bounds` (offsets into `s`)."""
+    out: list[tuple[int, int]] = []
+    start = last = 0
+    for cut in [*bounds, len(s)]:
+        if cut <= last:
+            continue
+        if last > start and _tok(s[start:cut], harness) > target:
+            out.append((start, last))
+            start = last
+        last = cut
+    if start < len(s):
+        out.append((start, len(s)))
+    return out
+
+
+def _khmer_bounds(s: str) -> list[int]:
+    try:
+        import khmercut
+
+        pos, bounds = 0, []
+        for t in khmercut.tokenize(s):
+            pos += len(t)
+            bounds.append(pos)
+        return bounds
+    except Exception:  # noqa: BLE001 — the segmenter is best effort
+        return []
+
+
 def _split_long(text: str, span: tuple[int, int], target: int, harness: dict[str, Any]) -> list[tuple[int, int]]:
-    """A sentence longer than the target is cut at word boundaries."""
+    """A sentence longer than the target is cut at word boundaries; a piece that is still too long (Khmer with few
+    spaces, Chinese, one endless token) is cut between Khmer words and finally by length, so no chunk exceeds the
+    target and the embedding model never silently truncates it."""
     a, b = span
     s = text[a:b]
     if _tok(s, harness) <= target:
         return [span]
-    bounds = [m.end() for m in re.finditer(r"\s+", s)]
-    if not bounds:  # Khmer without spaces: cut between segmenter tokens
-        try:
-            import khmercut
-
-            pos, bounds = 0, []
-            for t in khmercut.tokenize(s):
-                pos += len(t)
-                bounds.append(pos)
-        except Exception:  # noqa: BLE001
-            bounds = list(range(200, len(s), 200))
-    out, start, last = [], 0, 0
-    for cut in [*bounds, len(s)]:
-        if _tok(s[start:cut], harness) > target and last > start:
-            out.append((a + start, a + last))
-            start = last
-        last = cut
-    if start < len(s):
-        out.append((a + start, a + len(s)))
-    return [(x, y) for x, y in out if text[x:y].strip()]
+    pieces = _greedy(s, [m.end() for m in re.finditer(r"\s+", s)], target, harness)
+    out: list[tuple[int, int]] = []
+    for x, y in pieces:
+        if _tok(s[x:y], harness) <= target:
+            out.append((x, y))
+            continue
+        for x2, y2 in _greedy(s[x:y], _khmer_bounds(s[x:y]), target, harness):
+            part = s[x + x2 : x + y2]
+            tokens = _tok(part, harness)
+            if tokens <= target:
+                out.append((x + x2, x + y2))
+                continue
+            step = max(1, int(len(part) * (target - 2) / tokens))  # hard cut by length
+            out += [(x + x2 + i, min(x + y2, x + x2 + i + step)) for i in range(0, len(part), step)]
+    return [(a + x, a + y) for x, y in out if s[x:y].strip()]
 
 
 def chunk_pages(pages: list[str], paginated: bool, harness: dict[str, Any]) -> list[Chunk]:
@@ -101,6 +127,10 @@ def chunk_pages(pages: list[str], paginated: bool, harness: dict[str, Any]) -> l
                 k -= 1
                 back += toks[k]
             i = max(k, i + 1)
+            # The overlap only helps when the next unit fits behind it; otherwise the "new" chunk would end at the
+            # same place as this one (a pure suffix), so start cleanly at the next unit.
+            if sum(toks[i:j]) + toks[j] > target:
+                i = j
         if len(page_chunks) > 1:
             last_i, last_j = page_chunks[-1]
             if sum(toks[last_i:last_j]) < minimum:

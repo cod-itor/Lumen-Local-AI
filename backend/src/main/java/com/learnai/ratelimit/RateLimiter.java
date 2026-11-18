@@ -25,6 +25,8 @@ public class RateLimiter {
             Map.entry("auth.login.ip", List.of(per(10, Duration.ofMinutes(1)))),
             Map.entry("auth.login.email", List.of(per(20, Duration.ofHours(1)))),
             Map.entry("auth.register.ip", List.of(per(5, Duration.ofHours(1)))),
+            Map.entry("auth.refresh", List.of(per(30, Duration.ofMinutes(1)))), // per login (token family)
+            Map.entry("auth.password", List.of(per(10, Duration.ofHours(1)))), // password re-checks, per user
             Map.entry("harness.create", List.of(per(20, Duration.ofMinutes(1)), per(400, Duration.ofDays(1)))),
             Map.entry("harness.complete", List.of(per(40, Duration.ofMinutes(1)))),
             Map.entry("documents.upload", List.of(per(20, Duration.ofHours(1)))),

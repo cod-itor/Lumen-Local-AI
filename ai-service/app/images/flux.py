@@ -12,6 +12,7 @@ from typing import Any
 
 from app.config import get_settings
 from app.errors import ServiceError
+from app.models import manager
 
 log = logging.getLogger(__name__)
 
@@ -63,14 +64,20 @@ async def generate(*, prompt: str, width: int, height: int, seed: int | None, st
         try:
             if _model is None:
                 yield "progress", {"stage": "LOADING_MODEL", "current": 0, "total": total}
-                await asyncio.to_thread(_load)
+                await manager.run_blocking(_load)
             images: list[dict[str, Any]] = []
             for i, out in enumerate(outputs):
                 yield "progress", {"stage": "GENERATING", "current": i + 1, "total": total}
                 sd = (seed + i) if seed is not None else random.randrange(1, 2**31)  # noqa: S311 — image seeds, not security
-                info = await asyncio.to_thread(_one, prompt, sd, steps, width, height, out)
+                # run_blocking waits for the thread even if this request is cancelled: FLUX cannot be interrupted,
+                # and releasing the lock early let the next job load a second copy of the model beside it.
+                info = await manager.run_blocking(_one, prompt, sd, steps, width, height, out)
                 images.append({"path": str(out), **info})
             yield "done", {"images": images, "model": "FLUX.2-klein-4B (mflux 4-bit)"}
+        except (asyncio.CancelledError, GeneratorExit):
+            for out in outputs:  # a cancelled job leaves no files behind (the backend has no row for them)
+                out.unlink(missing_ok=True)
+            raise
         finally:
             if get_settings().image_unload_after_job:
-                await asyncio.to_thread(_unload)
+                await asyncio.shield(asyncio.to_thread(_unload))

@@ -105,8 +105,12 @@ def build_messages(
 
     core = user_msg(text)
     limit = harness["budgets"]["userCoreMaxShare"] * avail
-    if task == "MESSAGE" and est(core) > limit:
-        over = est(core) - limit
+    # HARNESS §7.2: the core is tools + notes + question + reminder. The REFERENCE DATA block has its own budget
+    # (it was counted here too, so with documents attached any question over ~200 characters was cut to
+    # "… [shortened] …" although the whole prompt fitted easily).
+    evidence_tokens = est("\n".join(evidence)) if evidence else 0
+    if task == "MESSAGE" and est(core) - evidence_tokens > limit:
+        over = est(core) - evidence_tokens - limit
         chars_per_tok = max(1.0, len(text) / max(1, est(text)))
         text = _shorten_middle(text, max(200, int(len(text) - over * chars_per_tok - 40)))
         core = user_msg(text)

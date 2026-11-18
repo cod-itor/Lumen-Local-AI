@@ -139,9 +139,13 @@ public class AiServiceClient {
                 .bodyValue(json.writeValueAsString(body))
                 .retrieve()
                 .bodyToFlux(SSE)
+                // The idle timer runs on the raw stream, so the AI service's 15 s keep-alive comments count as
+                // "alive". Before, they were filtered out first and a healthy turn that needed more than the idle
+                // time before its first token (cold model load, a long prompt, a second request waiting inside
+                // Ollama) failed with AI_TIMEOUT. A hung model is ended by the AI service's own Ollama timeout.
+                .timeout(idle)
                 .filter(e -> e.event() != null && e.data() != null)
                 .map(e -> new AiEvent(e.event(), json.readTree(e.data())))
-                .timeout(idle)
                 .onErrorMap(this::map);
     }
 
