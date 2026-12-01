@@ -5,10 +5,14 @@ import { useState } from "react";
 import Link from "next/link";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { Icon } from "@/components/icon";
+import { RulesOffMark } from "@/components/rules/rules-off-mark";
 import { useMessages, useTranslate } from "@/i18n/provider";
 import { cn } from "@/lib/utils";
 import type { MessageDto, SourceDto, SuggestionDto } from "@/types/api";
 import { riseItem, useCopy } from "./assistant-answer";
+import { citedSources, stripCitations } from "@/lib/citations";
+import { citedFiles, DocCitations, markerLabels } from "./doc-citations";
+import { SourcesHint } from "./answer-sources";
 import { Markdown, type Unsupported } from "./markdown";
 
 const btn =
@@ -24,11 +28,26 @@ export function LiveAssistantMessage({
   showSpeed,
   onCite,
   onWebSearch,
+  appear = true,
+  onShowSources,
+  sourcesId,
+  markCited = null,
 }: {
-  /** Re-ask the question this message answered with web search on (TURN_ON/VERIFY_WITH_WEB_SEARCH). */
-  onWebSearch?: () => void;
-  /** Opens a cited source (Documents: the file viewer at the passage). */
-  onCite?: (source: SourceDto) => void;
+  /** General chat: the web sources live in the side card; under the answer only a small hint that opens it. */
+  onShowSources?: () => void;
+  /** id of the sources card (aria-controls of the hint). */
+  sourcesId?: string;
+  /** Source number the person points at in the sources card: its citing sentences get a faint mark. */
+  markCited?: number | null;
+  /** false: the message replaces text already on screen (the streamed answer), so it shows without the entrance. */
+  appear?: boolean;
+  /**
+   * "Check with web search" (TURN_ON / VERIFY_WITH_WEB_SEARCH): set only while the Rules panel has web search off; it
+   * opens the panel. Without it those actions are not shown (chat turns search by default).
+   */
+  onWebSearch?: (e: React.MouseEvent<HTMLButtonElement>) => void;
+  /** Opens a cited source (Documents: the file viewer at the passage; `passages` = that file's cited passages, to step through). */
+  onCite?: (source: SourceDto, passages?: SourceDto[]) => void;
   message: MessageDto;
   version: { index: number; count: number };
   onVersion: (delta: -1 | 1) => void;
@@ -44,11 +63,21 @@ export function LiveAssistantMessage({
   const support = meta.guard?.action === "SUPPORT";
   const stats = meta.stats;
   const docSources = meta.sources.filter((s) => s.kind === "DOC");
-  const webSources = meta.sources.filter((s) => s.kind === "WEB" && s.url && /^https?:\/\//i.test(s.url));
+  // Only the sources the answer actually cites (their number appears in grounding.sentences[].citations).
+  const webSources = citedSources(
+    meta.sources.filter((s) => s.kind === "WEB" && s.url && /^https?:\/\//i.test(s.url)),
+    meta.grounding,
+  );
   const grounded = meta.pipeline === "RAG" || meta.pipeline === "WEB";
+  const files = citedFiles(citedSources(docSources, meta.grounding));
+  const citeLabels = markerLabels(files, docSources, live.cite);
+  const openFile = (src: SourceDto) => {
+    const file = files.find((f) => f.sources.some((x) => x.n === src.n));
+    onCite?.(src, file?.sources);
+  };
   const cite = onCite && docSources.length ? (n: number) => {
     const src = meta.sources.find((s) => s.n === n);
-    if (src) onCite(src);
+    if (src) openFile(src);
   } : undefined;
   const level = meta.grounding?.level;
   const [showOriginal, setShowOriginal] = useState(false);
@@ -65,10 +94,23 @@ export function LiveAssistantMessage({
           }))
           .filter((u) => u.text.length >= 12)
       : [];
-  const km = meta.outputLanguage === "BOTH" ? message.translations?.KM : undefined;
+  const km0 = meta.outputLanguage === "BOTH" ? message.translations?.KM : undefined;
+  // General chat (no document citations): no inline [n] markers; the stored text keeps them (display and copy only).
+  const plain = !onCite;
+  const display = plain ? stripCitations(shown) : shown;
+  const km = km0 && plain ? stripCitations(km0) : km0;
+  const marked: Unsupported[] =
+    markCited != null && meta.grounding && shown === base
+      ? meta.grounding.sentences
+          .filter((s) => s.citations.includes(markCited) && s.end > s.start)
+          .map((s) => ({ text: matchable(base.slice(s.start, s.end)), title: "", kind: "marked" as const }))
+          .filter((u) => u.text.length >= 12)
+      : [];
+  const spans = marked.length ? [...unsupported, ...marked] : unsupported;
+  const hint = !!onShowSources && webSources.length > 0;
 
   return (
-    <motion.div variants={riseItem} initial="hidden" animate="show" className="flex w-full flex-col items-start gap-[12px]">
+    <motion.div variants={riseItem} initial={appear ? "hidden" : false} animate="show" className="flex w-full flex-col items-start gap-[12px]">
       {status === "ABSTAINED" && <Badge icon="globe">{live.abstained}</Badge>}
       <div
         className={cn(
@@ -78,26 +120,30 @@ export function LiveAssistantMessage({
       >
         {km ? (
           <div className="grid gap-5 sm:grid-cols-2">
-            <Markdown text={shown} onCite={cite} unsupported={unsupported} />
+            <Markdown text={display} onCite={cite} citeLabels={citeLabels} unsupported={spans} />
             <div lang="km" className="border-border max-sm:border-t max-sm:pt-4 sm:border-l sm:pl-5">
-              <Markdown text={km} onCite={cite} />
+              <Markdown text={km} onCite={cite} citeLabels={citeLabels} />
             </div>
           </div>
         ) : (
           <div lang={shown === message.content && meta.outputLanguage === "KM" ? "km" : undefined}>
-            <Markdown text={shown} onCite={cite} unsupported={unsupported} />
+            <Markdown text={display} onCite={cite} citeLabels={citeLabels} unsupported={spans} />
           </div>
         )}
       </div>
 
       {message.originalContent && (
-        <button
-          type="button"
-          onClick={() => setShowOriginal((v) => !v)}
-          className="-mt-1 text-[12px] font-medium text-subtle underline-offset-2 hover:text-foreground hover:underline"
-        >
-          {showOriginal ? live.showTranslation : live.showOriginal}
-        </button>
+        <div className="-mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
+          {/* The shown text is a machine translation (e.g. NLLB once wrote "Mr Trump" built Angkor Wat). */}
+          {!showOriginal && <p className="text-[12px] text-foreground/70">{live.translatedNote}</p>}
+          <button
+            type="button"
+            onClick={() => setShowOriginal((v) => !v)}
+            className="text-[12px] font-medium text-foreground/70 underline underline-offset-2 hover:text-foreground"
+          >
+            {showOriginal ? live.showTranslation : live.showOriginal}
+          </button>
+        </div>
       )}
 
       {meta.tools.length > 0 && (
@@ -111,29 +157,13 @@ export function LiveAssistantMessage({
         </div>
       )}
 
-      {docSources.length > 0 && onCite && (
-        <div className="flex flex-wrap gap-2">
-          {docSources.map((src) => (
-            <motion.button
-              key={src.n}
-              type="button"
-              whileTap={{ scale: 0.96 }}
-              onClick={() => onCite(src)}
-              title={src.snippet}
-              className="flex max-w-full items-center gap-[6px] rounded-full border-[1.5px] border-brand-orange-line px-3 py-[6px] text-foreground transition-colors hover:bg-brand-orange-soft"
-            >
-              <span className="text-[11px] font-semibold text-muted-foreground">{src.n}</span>
-              <Icon name="doc-file-sm" size={13} />
-              <span className="truncate text-[12px] font-medium whitespace-nowrap">
-                {src.title}
-                {src.page != null && ` · ${t("app.documents.pageShort", { page: src.page })}`}
-              </span>
-            </motion.button>
-          ))}
-        </div>
+      {files.length > 0 && onCite && (
+        <DocCitations files={files} checked={level === "GROUNDED"} onOpen={(f) => onCite(f.sources[0], f.sources)} />
       )}
 
-      {webSources.length > 0 && (
+      {hint && <SourcesHint sources={webSources} checked={level === "GROUNDED"} onOpen={onShowSources!} controls={sourcesId} />}
+
+      {webSources.length > 0 && !hint && (
         <div className="flex flex-wrap gap-2">
           {webSources.map((src) => (
             <a
@@ -155,7 +185,8 @@ export function LiveAssistantMessage({
         </div>
       )}
 
-      {grounded && (level === "GROUNDED" || level === "PARTIAL" || level === "UNGROUNDED") && (
+      {/* Checked: folded into the sources hint (general chat) or the file chips (Documents). Warnings keep their own line. */}
+      {grounded && ((level === "GROUNDED" && !hint && !(files.length > 0 && onCite)) || level === "PARTIAL" || level === "UNGROUNDED") && (
         <span
           className={cn(
             "flex items-center gap-[6px] text-[12px] font-medium",
@@ -189,7 +220,7 @@ export function LiveAssistantMessage({
         </p>
       )}
 
-      {meta.suggestions.length > 0 && <Suggestions items={meta.suggestions} onWebSearch={busy ? undefined : onWebSearch} />}
+      {meta.suggestions.length > 0 && <Suggestions items={meta.suggestions} onWebSearch={onWebSearch} />}
 
       <div className="flex items-center gap-[2px]">
         {version.count > 1 && (
@@ -211,7 +242,7 @@ export function LiveAssistantMessage({
             </button>
           </div>
         )}
-        <button type="button" onClick={() => copy(shown)} aria-label={copied ? m.common.copied : m.common.copy} className={btn}>
+        <button type="button" onClick={() => copy(display)} aria-label={copied ? m.common.copied : m.common.copy} className={btn}>
           <Icon name={copied ? "chat-check" : "chat-copy"} size={copied ? 12 : 15} />
         </button>
         {!support && status !== "BLOCKED" && (
@@ -226,6 +257,7 @@ export function LiveAssistantMessage({
             <Icon name="chat-refresh" size={15} />
           </motion.button>
         )}
+        <RulesOffMark meta={meta} />
         {showSpeed && stats?.tokensPerSec != null && meta.model && (
           <span className="ml-2 text-[11.5px] text-placeholder tabular-nums">
             {t("app.chat.live.speed", { model: meta.model, tps: Math.round(stats.tokensPerSec) })}
@@ -236,14 +268,20 @@ export function LiveAssistantMessage({
   );
 }
 
-/** The longest leading run of a sentence that stays inside one Markdown text node (no markup, no citations). */
+/**
+ * The longest run of a sentence that stays inside one Markdown text node (no markup, no citations): structured answers
+ * often open a sentence with "**Label:**", so the leading run alone would be empty.
+ */
 function matchable(sentence: string) {
   const body = sentence
-    .replace(/^\s*(?:[-*+]|\d+[.)])\s+/, "")
+    .replace(/^\s*(?:[-*+]|\d+[.)]|#{1,6})\s+/, "")
     .replace(/\s*\[\d+(?:\s*,\s*\d+)*\]/g, "\u0000")
     .trim();
-  const cut = body.search(/[\u0000*_`[\]#>|~]/);
-  return (cut < 0 ? body : body.slice(0, cut)).trim();
+  return body
+    .split(/[\u0000*_`[\]#>|~]/)
+    // Final punctuation goes: the shown text places a marker before it ("Play[1].").
+    .map((x) => x.trim().replace(/[.!?។;:,]+$/, ""))
+    .reduce((best, x) => (x.length > best.length ? x : best), "");
 }
 
 function Badge({ children, icon }: { children: React.ReactNode; icon?: string }) {
@@ -264,14 +302,16 @@ const SUGGESTION_HREF: Partial<Record<SuggestionDto["type"], (s: SuggestionDto) 
 
 const WEB_SUGGESTIONS = new Set<SuggestionDto["type"]>(["TURN_ON_WEB_SEARCH", "VERIFY_WITH_WEB_SEARCH"]);
 
-function Suggestions({ items, onWebSearch }: { items: SuggestionDto[]; onWebSearch?: () => void }) {
+function Suggestions({ items, onWebSearch }: { items: SuggestionDto[]; onWebSearch?: (e: React.MouseEvent<HTMLButtonElement>) => void }) {
   return (
     <div className="flex flex-wrap gap-2">
       {items.map((s) => {
         const href = SUGGESTION_HREF[s.type]?.(s);
         const cls =
           "rounded-full border border-border px-3 py-[6px] text-[12.5px] font-medium text-foreground transition-colors hover:bg-accent";
-        if (WEB_SUGGESTIONS.has(s.type) && onWebSearch) {
+        if (WEB_SUGGESTIONS.has(s.type)) {
+          // Shown only while the Rules panel has web search off; it opens the panel there.
+          if (!onWebSearch) return null;
           return (
             <button key={s.type} type="button" onClick={onWebSearch} className={cls}>
               {s.label}
@@ -296,17 +336,24 @@ function Suggestions({ items, onWebSearch }: { items: SuggestionDto[]; onWebSear
 export function StreamingReply({ text, stageLabel }: { text: string; stageLabel: string | null }) {
   return (
     <div className="flex w-full flex-col items-start gap-[10px]" aria-live="polite">
-      {(!text || stageLabel) && (
-        <span className="flex items-center gap-2 text-[13px] text-subtle">
-          <span className="size-[7px] animate-pulse rounded-full bg-foreground/50" />
-          {stageLabel}
-        </span>
-      )}
+      {/* Before text: the stage line on top. Once text streams, a stage (e.g. checking) shows under it, so the text
+          never shifts down. */}
+      {!text && <StageLine label={stageLabel} />}
       {text && (
         <div className="w-full [&>div>*:last-child]:after:ml-[2px] [&>div>*:last-child]:after:inline-block [&>div>*:last-child]:after:h-[1em] [&>div>*:last-child]:after:w-[2px] [&>div>*:last-child]:after:animate-pulse [&>div>*:last-child]:after:bg-foreground/60 [&>div>*:last-child]:after:align-[-2px] [&>div>*:last-child]:after:content-['']">
           <Markdown text={text} />
         </div>
       )}
+      {text && stageLabel && <StageLine label={stageLabel} />}
     </div>
+  );
+}
+
+function StageLine({ label }: { label: string | null }) {
+  return (
+    <span className="flex items-center gap-2 text-[13px] text-subtle">
+      <span className="size-[7px] animate-pulse rounded-full bg-foreground/50" />
+      {label}
+    </span>
   );
 }

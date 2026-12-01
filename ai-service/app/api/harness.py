@@ -10,7 +10,9 @@ from typing import Any
 from fastapi import APIRouter, Body, Depends
 from sse_starlette.sse import EventSourceResponse
 
+from app import features
 from app.auth import require_internal_token
+from app.config import get_settings
 from app.errors import ServiceError
 from app.harness.finalize import finalize
 from app.harness.prepare import prepare
@@ -26,12 +28,14 @@ def _sse(events: AsyncIterator[tuple[str, dict[str, Any]]]) -> EventSourceRespon
             async for name, data in events:
                 yield {"event": name, "data": json.dumps(data, ensure_ascii=False)}
         except ServiceError as e:
-            yield {
-                "event": "error",
-                "data": json.dumps(
-                    {"code": e.code, "message": e.message, "retryable": bool(e.extra.get("retryable", False))}
-                ),
+            data: dict[str, Any] = {
+                "code": e.code,
+                "message": e.message,
+                "retryable": bool(e.extra.get("retryable", False)),
             }
+            if e.extra.get("details"):  # feature refusals: {"feature", "reason"} so the client can pick its text
+                data["details"] = e.extra["details"]
+            yield {"event": "error", "data": json.dumps(data, ensure_ascii=False)}
         except Exception:
             log.exception("stream failed")
             yield {
@@ -56,7 +60,10 @@ async def generate(body: dict[str, Any] = Body(...)) -> EventSourceResponse:  # 
         raise ServiceError("NOT_IMPLEMENTED", "Only HOST generation is available.", 501)
     if not body.get("messages") or not body.get("params"):
         raise ServiceError("VALIDATION_ERROR", "messages and params are required.", 400)
-    return _sse(ollama_runtime.generate(body))
+    if not features.host_chat_switch(get_settings()):  # AI_PROFILE=lite or FEATURE_HOST_CHAT=false: never load one
+        raise features.unavailable("hostChat")
+    await features.require("hostChat")  # model not in Ollama's list → notInstalled; Ollama not answering → notRunning
+    return _sse(ollama_runtime.generate(body))  # Ollama failing during the answer: MODEL_UNAVAILABLE, as before
 
 
 @router.post("/harness/finalize")

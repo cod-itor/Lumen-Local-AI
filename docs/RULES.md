@@ -15,7 +15,7 @@ rules/
 │   ├── chat.md                 # MESSAGE → CHAT pipeline
 │   ├── rag.md                  # MESSAGE → RAG pipeline (Documents tab)
 │   ├── web.md                  # MESSAGE → WEB pipeline (web search on)
-│   ├── translate.md            # fallback translation (only if the translation model is unavailable)
+│   ├── translate.md            # not used: the chat-model translation fallback was removed (kept in place)
 │   ├── image_clarify.md        # IMAGE_CLARIFY (JSON)
 │   ├── image_prompt.md         # IMAGE_PROMPT (JSON)
 │   ├── learning_interview.md   # LEARN_QUESTION (JSON)
@@ -29,7 +29,10 @@ rules/
 │   ├── learning_question.json
 │   ├── learning_plan.json
 │   └── quiz.json
-├── harness.yaml                # numbers and patterns: budgets, router intents, tools, retrieval, web, grounding (HARNESS.md)
+├── harness.yaml                # numbers and patterns: budgets, router intents, tools, retrieval, web, grounding, house style, requested format (HARNESS.md)
+│                               #   web: maxResults, maxPagesToFetch, maxChunks, maxChunksPerPage, maxChunksEmbeddedPerPage, fetchTimeoutSeconds …;
+│                               #   web.skip: neverWith, intents, withToolResult, mathFillerWords, datetimeNowPatterns, secondQuestionPatterns, patterns
+│                               #   (when a chat question needs no search, HARNESS.md §7.4 step 0); router.notes.web_no_results, web_unavailable
 ├── guardrails.yaml             # safety policy: categories, actions, detectors, refusal texts, link policy (GUARDRAILS.md)
 ├── models.yaml                 # model family profiles, host defaults, browser model catalog (HARNESS.md §2)
 ├── evals/
@@ -90,7 +93,7 @@ Syntax: `{{NAME}}` (uppercase, digits, underscore). Rendering is plain string re
 | `ANSWER_LANGUAGE` | `English` or `Khmer` | HARNESS.md §6.3 |
 | `MAX_WORDS` | Number | MESSAGE: mode `max_words` × answer-length factor (SHORT 0.4, NORMAL 1.0, DETAILED 1.8), rounded to 10. Other tasks: mode `max_words` unchanged |
 | `COUNT` | Quiz question count | QUIZ `taskInput.count` (default 5) |
-| `SOURCE_LANGUAGE`, `TARGET_LANGUAGE` | `English` / `Khmer` | translate fallback only |
+| `SOURCE_LANGUAGE`, `TARGET_LANGUAGE` | `English` / `Khmer` | translate mode only (no longer used as a fallback) |
 | `EMERGENCY_LINE` | Text appended inside the self-harm support message, e.g. ` (in Cambodia, call …)` | `guardrails.yaml → support.emergencyLine.<EN\|KM>`; may be empty (then the sentence simply ends after "emergency services now"). Used only in `guardrails.yaml` texts |
 
 ---

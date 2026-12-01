@@ -1,8 +1,9 @@
 """Khmer ↔ English translation (AI_SERVICE.md §9, HARNESS.md §6.3).
 
-Primary: NLLB-200 distilled 600M as a CTranslate2 int8 model + its SentencePiece tokenizer (no torch/transformers).
-Fallback: the `translate` mode with the host chat model. Without either, text passes through unchanged and the caller
-records that no pivot happened. Model files live in TRANSLATION_MODEL_DIR (`model.bin`, `sentencepiece.bpe.model`).
+NLLB-200 distilled 600M as a CTranslate2 int8 model + its SentencePiece tokenizer (no torch/transformers). Model files
+live in TRANSLATION_MODEL_DIR (`model.bin`, `sentencepiece.bpe.model`, `shared_vocabulary.json`). When translation is
+switched off (FEATURE_TRANSLATION=false) or not installed, every call returns None and the caller says so to the user;
+there is no fallback to the chat model (it writes poor Khmer and the user would not know).
 """
 
 from __future__ import annotations
@@ -89,51 +90,10 @@ def _engine() -> _Nllb | None:
 
 
 def available() -> bool:
-    return (get_settings().translation_model_dir / "model.bin").is_file()
+    """Switched on and the model folder complete (app/features.py, the same check as the `translation` flag)."""
+    from app import features
 
-
-async def _host_fallback(text: str, src: str, tgt: str) -> str | None:
-    """The `translate` mode on the host chat model (only when the host has one)."""
-    from app.api.system import features
-    from app.models.ollama_runtime import client
-    from app.rules.loader import system_message
-    from app.state import rules
-
-    s = get_settings()
-    if not features(s)["hostChat"]:
-        return None
-    r = rules()
-    mode = r.modes.get("translate")
-    if not mode:
-        return None
-    names = {"EN": "English", "KM": "Khmer"}
-    values = {"SOURCE_LANGUAGE": names[src], "TARGET_LANGUAGE": names[tgt], "APP_NAME": s.app_name}
-    try:
-        resp = await client().chat(
-            model=s.ollama_chat_model,
-            messages=[
-                {"role": "system", "content": system_message(r.system, mode, {**_defaults(), **values}, False)},
-                {"role": "user", "content": f"TEXT:\n{text}"},
-            ],
-            options={"temperature": mode.temperature, "num_predict": mode.max_output_tokens, "num_ctx": 4096},
-            keep_alive=s.ollama_keep_alive,
-        )
-    except Exception as e:  # noqa: BLE001
-        log.warning("host translation failed: %s", e)
-        return None
-    return (resp.get("message") or {}).get("content", "").strip() or None
-
-
-def _defaults() -> dict[str, Any]:
-    return {
-        "TODAY": "",
-        "WEEKDAY": "",
-        "TIMEZONE": "",
-        "ANSWER_LANGUAGE": "English",
-        "MAX_WORDS": 600,
-        "COUNT": 5,
-        "EMERGENCY_LINE": "",
-    }
+    return features.translation_off(get_settings()) is None
 
 
 def _pack(units: list[str], sp: Any, joiner: str) -> list[str]:
@@ -179,15 +139,11 @@ async def translate_sentences(sentences: list[str], src: str, tgt: str) -> list[
     """Plain sentences (no Markdown). None if no translator is available."""
     if not sentences:
         return []
+    if not available():  # switched off or not installed: never load anything
+        return None
     eng = await asyncio.to_thread(_engine)
     if eng is None:
-        out: list[str] = []
-        for s in sentences:
-            t = await _host_fallback(s, src, tgt)
-            if t is None:
-                return None
-            out.append(t)
-        return out
+        return None
     results: list[str] = []
     todo: list[tuple[int, list[str]]] = []
     for i, s in enumerate(sentences):
@@ -279,5 +235,6 @@ async def translate_markdown(text: str, src: str, tgt: str) -> str | None:
             sent = f"{sent[: m.start()]} {cites}{m.group(1)}" if m else f"{sent} {cites}"
         built.setdefault(li, []).append(sent.strip())
     for li, sents in built.items():
-        lines[li] = pieces[li][0] + " ".join(sents)
+        tail = "  " if lines[li].endswith("  ") else ""  # a Markdown hard line break stays one
+        lines[li] = pieces[li][0] + " ".join(sents) + tail
     return "\n".join(lines)

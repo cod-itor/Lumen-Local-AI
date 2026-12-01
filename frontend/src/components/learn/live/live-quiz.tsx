@@ -8,8 +8,8 @@ import { useMessages, useTranslate } from "@/i18n/provider";
 import { api, ApiError } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import type { QuizDto, QuizResultDto } from "@/types/api";
+import { DUR, EASE } from "@/lib/motion";
 
-const EASE = [0.22, 1, 0.36, 1] as const;
 
 /** Answer every question, then submit; the answers and explanations arrive with the result (API_CONTRACT §6.9). */
 export function LiveQuiz({
@@ -107,7 +107,7 @@ export function LiveQuiz({
           initial={{ opacity: 0, x: 16 }}
           animate={{ opacity: 1, x: 0 }}
           exit={{ opacity: 0, x: -16 }}
-          transition={{ duration: 0.24, ease: EASE }}
+          transition={{ duration: DUR.base, ease: EASE }}
           className="flex flex-col gap-[10px]"
         >
           <p className="text-[15px] font-semibold text-foreground">{q.question}</p>

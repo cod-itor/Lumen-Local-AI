@@ -2,9 +2,11 @@
 
 import { useRouter } from "next/navigation";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { setupErrorOf, setupErrorText, useFeatureText } from "@/components/app/setup-notice";
 import { useMessages } from "@/i18n/provider";
-import { api, ApiError, apiFetch } from "@/lib/api";
+import { api, ApiError, apiFetch, jobRefusal, refusalOf } from "@/lib/api";
 import { readSse } from "@/lib/sse";
+import { useFeature, useOptionalStatus, type FeatureState } from "@/lib/status";
 import type { ChatDto, DocumentDto, ErrorEvent, JobDto, PageResponse, UploadResponse } from "@/types/api";
 import type { FileKind, Material } from "@/types/documents";
 
@@ -18,10 +20,14 @@ type Docs = {
   loaded: boolean;
   /** 0–1 while a document is being indexed in this session. */
   progress: Record<string, number>;
+  /** Our EN/KM text for a document whose indexing was refused in this session (by its job's error code). */
+  failures: Record<string, string>;
   upload: (file: File) => Promise<UploadResponse>;
   cancel: (documentId: string) => Promise<void>;
   remove: (documentId: string) => Promise<void>;
   touchChat: (chat: ChatDto) => void;
+  /** Names of files deleted in this session, per chat that used them (the API drops the id from the chat). */
+  deleted: Record<string, string[]>;
   reload: () => Promise<void>;
   /** Open the file picker; the chosen file is uploaded and opened. */
   pick: () => void;
@@ -30,6 +36,10 @@ type Docs = {
   uploading: string | null;
   notice: string | null;
   clearNotice: () => void;
+  /** The Documents feature on this computer (skipped in ./setup.sh → "missing"); uploads are refused unless ready. */
+  feature: FeatureState;
+  /** Why documents can't be used right now (with the command to run), or null. */
+  unavailable: string | null;
 };
 
 export const ACCEPT = ".pdf,.docx,.txt,.md,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain,text/markdown";
@@ -42,12 +52,18 @@ export function DocumentsProvider({ children }: { children: ReactNode }) {
   const [chats, setChats] = useState<ChatDto[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [progress, setProgress] = useState<Record<string, number>>({});
+  const [failures, setFailures] = useState<Record<string, string>>({});
+  const [deleted, setDeleted] = useState<Record<string, string[]>>({});
   const jobs = useRef(new Map<string, string>()); // documentId → jobId
   const input = useRef<HTMLInputElement>(null);
   const router = useRouter();
-  const lib = useMessages().app.documents.library;
+  const msgs = useMessages();
+  const lib = msgs.app.documents.library;
   const [uploading, setUploading] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const status = useOptionalStatus();
+  const feature = useFeature("documents");
+  const unavailable = useFeatureText("documents");
 
   const reload = useCallback(async () => {
     const [d, c] = await Promise.all([
@@ -94,7 +110,18 @@ export function DocumentsProvider({ children }: { children: ReactNode }) {
               const p = (data as { progress: number }).progress;
               setProgress((m) => ({ ...m, [documentId]: p }));
             } else if (event === "done" || event === "error") {
-              if (event === "error") void (data as ErrorEvent);
+              if (event === "error") {
+                // A refusal (e.g. Ollama stopped while indexing: FEATURE_UNAVAILABLE notRunning) gets our own
+                // EN/KM text with the command to run; re-read the status so the Documents card shows it too.
+                const ev = data as ErrorEvent;
+                const r = refusalOf(ev.details);
+                const text = setupErrorText(msgs.app.setup, ev.code, r.feature, r.reason, status);
+                if (text) {
+                  setNotice(text);
+                  setFailures((f) => ({ ...f, [documentId]: text }));
+                  void status?.refresh();
+                }
+              }
               break;
             }
           }
@@ -102,6 +129,9 @@ export function DocumentsProvider({ children }: { children: ReactNode }) {
           // fall through to the status check below
         }
         const job = await api.get<JobDto>(`/api/jobs/${jobId}`).catch(() => null);
+        const refused = job?.status === "FAILED" ? jobRefusal(job.result) : null;
+        const failText = refused && setupErrorText(msgs.app.setup, refused.code, refused.feature, refused.reason, status);
+        if (failText) setFailures((f) => ({ ...f, [documentId]: failText }));
         if (!job || job.status !== "QUEUED" && job.status !== "RUNNING") break;
       }
       jobs.current.delete(documentId);
@@ -112,7 +142,7 @@ export function DocumentsProvider({ children }: { children: ReactNode }) {
       });
       await refreshOne(documentId);
     },
-    [refreshOne],
+    [refreshOne, msgs, status],
   );
 
   // After a page reload there is no job id: poll open documents every 2 s until they finish.
@@ -141,6 +171,7 @@ export function DocumentsProvider({ children }: { children: ReactNode }) {
 
   const uploadAndOpen = useCallback(
     async (file: File) => {
+      if (unavailable) return setNotice(unavailable);
       setNotice(null);
       setUploading(file.name);
       try {
@@ -149,12 +180,12 @@ export function DocumentsProvider({ children }: { children: ReactNode }) {
         router.push(`/documents/${r.document.id}`);
       } catch (e) {
         const code = uploadErrorCode(e) as keyof typeof lib.errors;
-        setNotice(lib.errors[code] ?? lib.errors.GENERIC);
+        setNotice(setupErrorOf(msgs.app.setup, e, status) ?? lib.errors[code] ?? lib.errors.GENERIC);
       } finally {
         setUploading(null);
       }
     },
-    [upload, router, lib],
+    [upload, router, lib, msgs, unavailable, status],
   );
 
   const value = useMemo<Docs>(
@@ -163,27 +194,39 @@ export function DocumentsProvider({ children }: { children: ReactNode }) {
       chats,
       loaded,
       progress,
+      failures,
       upload,
       uploadAndOpen,
       uploading,
       notice,
       clearNotice: () => setNotice(null),
-      pick: () => input.current?.click(),
+      pick: () => (unavailable ? setNotice(unavailable) : input.current?.click()),
+      feature,
+      unavailable,
       cancel: async (documentId) => {
         const jobId = jobs.current.get(documentId);
         if (jobId) await api.post(`/api/jobs/${jobId}/cancel`).catch(() => undefined);
       },
       remove: async (documentId) => {
         await api.del(`/api/documents/${documentId}`);
+        const name = documents.find((d) => d.id === documentId)?.filename;
+        if (name) {
+          setDeleted((map) => {
+            const next = { ...map };
+            for (const c of chats) if (c.documentIds.includes(documentId)) next[c.id] = [...(next[c.id] ?? []), name];
+            return next;
+          });
+        }
         setDocuments((list) => list.filter((d) => d.id !== documentId));
         setChats((list) =>
           list.map((c) => ({ ...c, documentIds: c.documentIds.filter((id) => id !== documentId) })),
         );
       },
+      deleted,
       touchChat: (chat) => setChats((list) => [chat, ...list.filter((c) => c.id !== chat.id)]),
       reload,
     }),
-    [documents, chats, loaded, progress, upload, uploadAndOpen, uploading, notice, reload],
+    [documents, chats, loaded, progress, failures, deleted, upload, uploadAndOpen, uploading, notice, reload, feature, unavailable],
   );
   return (
     <Ctx.Provider value={value}>
@@ -218,7 +261,8 @@ export function fileKind(d: Pick<DocumentDto, "filename" | "mime">): FileKind {
 }
 
 /** Live document → the sidebar/picker's Material shape. */
-export function toMaterial(d: DocumentDto, progress?: number): Material {
+/** `failure`: our own text for a refused indexing (Docs.failures), shown instead of the stored English error. */
+export function toMaterial(d: DocumentDto, progress?: number, failure?: string): Material {
   return {
     id: d.id,
     name: d.filename,
@@ -226,13 +270,24 @@ export function toMaterial(d: DocumentDto, progress?: number): Material {
     pages: d.pages ?? undefined,
     status: d.status === "READY" ? "ready" : d.status === "FAILED" ? "failed" : "embedding",
     progress: d.status === "READY" ? undefined : Math.round((progress ?? 0) * 100),
-    error: d.error ?? undefined,
+    error: (d.status === "FAILED" ? failure : undefined) ?? d.error ?? undefined,
   };
 }
 
-/** The most recent DOCS chat that searches this document. */
+/**
+ * The chat a file opens with: its most recent one-file chat (or none: a fresh one-file chat). Multi-file chats open
+ * from the sidebar's chat list; opening a file used to land in whichever chat used it last, often a multi-file one.
+ */
 export function chatFor(chats: ChatDto[], documentId: string) {
-  return chats.find((c) => c.documentIds.includes(documentId)) ?? null;
+  return chats.find((c) => c.documentIds.length === 1 && c.documentIds[0] === documentId) ?? null;
+}
+
+/** Sidebar/header name of a documents chat: its title once it has one, else the file names. */
+export function docsChatTitle(chat: ChatDto, documents: DocumentDto[], more: string) {
+  if (chat.titleSource !== "DEFAULT") return chat.title;
+  const names = chat.documentIds.map((id) => documents.find((d) => d.id === id)?.filename).filter((n): n is string => !!n);
+  if (names.length === 0) return chat.title;
+  return names.length === 1 ? names[0] : more.replace("{name}", names[0]).replace("{count}", String(names.length - 1));
 }
 
 export const uploadErrorCode = (e: unknown) => (e instanceof ApiError ? e.code : "NETWORK_ERROR");

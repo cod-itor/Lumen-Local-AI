@@ -9,7 +9,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
-from app import db, state
+from app import db, features, state
 from app.api import evals, guard, harness, images, models, rag, system, translate, voice
 from app.config import get_settings
 from app.errors import install_error_handlers
@@ -28,11 +28,15 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     state.set_rules(rules)
     log.info("Rules loaded: %s (%d modes)", rules.version, len(rules.modes))
     await db.open_pool(s.database_url)
-    if s.ai_profile == "full":
+    # Starts without Ollama, models or SearXNG: those features are just off, one log line each with the reason.
+    flags = await features.get(force=True)
+    features.log_off(flags)
+    if flags.flags["hostChat"]:  # never with AI_PROFILE=lite / FEATURE_HOST_CHAT=false or without the model
         asyncio.create_task(ollama_runtime.warm_up())  # noqa: RUF006
-    from app.evals import fixtures
+    if flags.flags["documents"]:  # the Model Test fixture corpus needs the embedding model
+        from app.evals import fixtures
 
-    asyncio.create_task(fixtures.warm_up())  # noqa: RUF006
+        asyncio.create_task(fixtures.warm_up())  # noqa: RUF006
     purger = asyncio.create_task(_purge_web_cache())
     idler = asyncio.create_task(manager.idle_loop(s.idle_unload_minutes))
     try:

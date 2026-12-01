@@ -4,6 +4,8 @@ import type { SettingsMessages } from "../en/settings";
 export const settings: SettingsMessages = {
   title: "ការកំណត់",
   navAria: "ផ្នែកនៃការកំណត់",
+  sections: "ផ្នែកនៃការកំណត់",
+  allSettings: "ការកំណត់ទាំងអស់",
   nav: {
     account: "គណនី",
     models: "ម៉ូដែល",
@@ -24,39 +26,32 @@ export const settings: SettingsMessages = {
     retry: "ព្យាយាមម្តងទៀត",
     kinds: { HOST: "លើកុំព្យូទ័រនេះ (Ollama)", BROWSER: "ក្នុងកម្មវិធីរុករករបស់អ្នក", LOCAL_OLLAMA: "Ollama ផ្ទាល់ខ្លួនរបស់អ្នក", REMOTE_URL: "ម៉ាស៊ីនមេពីចម្ងាយ" },
     helpers: "ម៉ូដែលជំនួយលើកុំព្យូទ័រនេះ",
-    helpersHint: "ម៉ូដែលតូចៗដែល Lumen ប្រើសម្រាប់ការងារពិសេស។",
+    helpersHint: "អ្វីដែល ./setup.sh បានដំឡើងលើកុំព្យូទ័រនេះ។ ដំណើរការវាម្ដងទៀតដើម្បីបន្ថែម។",
     helperItems: {
+      documents: "ឯកសារ",
       translation: "ការបកប្រែភាសាខ្មែរ",
       voice: "ការបញ្ចូលដោយសំឡេង",
+      voiceKhmer: "ការបញ្ចូលដោយសំឡេងជាភាសាខ្មែរ",
       bgRemoval: "ការលុបផ្ទៃខាងក្រោយ",
       images: "ការបង្កើតរូបភាព",
       webSearch: "ការស្វែងរកលើបណ្តាញ",
     },
     ready: "រួចរាល់",
     notInstalled: "មិនទាន់ដំឡើង",
-    imagesHint: "ដំឡើងដោយ ./setup.sh --images",
+    setupHint: "ដំណើរការ ./setup.sh ហើយធីក “{tick}”។",
+    hostNotInstalled: "មិនទាន់បានដំឡើងនៅលើកុំព្យូទ័រនេះទេ។",
+    hostNotRunning: "មិនអាចប្រើបានទេឥឡូវនេះ។",
+    notRunning: "មិនកំពុងដំណើរការ",
+    startHintOllama: "Ollama មិនកំពុងដំណើរការ។ ដំណើរការ ./start.sh ក្នុងថត Lumen។",
+    startHintSearch: "សេវាស្វែងរក មិនកំពុងដំណើរការ។ ដំណើរការ ./start.sh ក្នុងថត Lumen។",
   },
   about: {
     title: "របៀបដែល Lumen ដំណើរការ",
     description: "មគ្គុទ្ទេសក៍ដំឡើង ច្បាប់ដែលម៉ូដែលទាំងអស់ត្រូវអនុវត្ត និងអ្វីដែលចេញពីឧបករណ៍របស់អ្នក។",
   },
-  models: {
-    title: "ម៉ូដែលតាមការងារ",
-    description:
-      "Lumen ប្រើម៉ូដែលផ្សេងគ្នាសម្រាប់ការងារនីមួយៗ។ ជ្រើសរើសម៉ូដែលដែលអ្នកបានដំឡើង ឱ្យធ្វើការងារនីមួយៗ — ម៉ូដែលណាដែលសមស្រប នឹងបង្ហាញនៅទីនេះ។",
-  },
-  installed: {
-    title: "ម៉ូដែលដែលបានដំឡើង",
-    description: "អ្វីដែល Lumen រកឃើញនៅលើកុំព្យូទ័រនេះ។ លុបម៉ូដែលក្នុង Ollama ដើម្បីបង្កើនទំហំថាស។",
-    roles: {
-      chat: "ការរៀន និងជជែក",
-      embedding: "ឯកសារ · embeddings",
-      image: "រូបភាព",
-    },
-  },
   setup: {
     title: "ការណែនាំដំឡើង",
-    description: "កុំព្យូទ័រថ្មី? គ្រាន់តែ ៥ ជំហាន Lumen ក៏រួចរាល់។",
+    description: "កុំព្យូទ័រថ្មី? ពាក្យបញ្ជាពីរក្នុងថត Lumen រៀបចំអ្វីៗទាំងអស់។",
   },
   guardrails: {
     title: "ច្បាប់ និងការការពារ",
@@ -67,6 +62,8 @@ export const settings: SettingsMessages = {
   privacy: {
     askBeforeSearch: "សួរមុនពេលស្វែងរកលើអ៊ីនធឺណិត",
     askBeforeSearchDetail: "បង្ហាញពាក្យស្វែងរកជាមុន ដើម្បីឱ្យអ្នកអាចកែ ឬបោះបង់ មុនពេលអ្វីៗត្រូវផ្ញើទៅអ៊ីនធឺណិត។",
+    webDefault:
+      "ការស្វែងរកលើអ៊ីនធឺណិតបើកជាស្រេចនៅក្នុងការជជែក៖ សំណួរនីមួយៗត្រូវបានបំប្លែងជាពាក្យស្វែងរក ហើយផ្ញើទៅម៉ាស៊ីនស្វែងរកសាធារណៈ តាមរយៈសេវាស្វែងរករបស់ Lumen នៅលើកុំព្យូទ័រនេះ។ បិទវានៅក្នុង ច្បាប់ (រូបខែលនៅក្នុងរបារសារ)។",
     title: "អ្វីដែលចេញពីឧបករណ៍របស់អ្នក",
     description: "មុខងារនីមួយៗដំណើរការនៅឯណា និងអ្វីខ្លះ (បើមាន) ដែលទៅលើអ៊ីនធឺណិត។",
     feature: "មុខងារ",
@@ -103,25 +100,6 @@ export const settings: SettingsMessages = {
     details: "ដំណើរការលើកុំព្យូទ័រនេះ · {host} · v{version}",
     checking: "កំពុងពិនិត្យ…",
     checkAgain: "ពិនិត្យម្ដងទៀត",
-  },
-  state: {
-    ready: "រួចរាល់",
-    downloading: "កំពុងទាញយក",
-    missing: "មិនទាន់ដំឡើង",
-  },
-  roles: {
-    usedIn: "ប្រើក្នុង",
-    fromChat: "ពី ការរៀន និងជជែក",
-    slotFor: "{slot} សម្រាប់ {role}",
-    chooseModel: "ជ្រើសរើសម៉ូដែល",
-    noneInstalled: "មិនទាន់មានការដំឡើង",
-    installedHere: "បានដំឡើងលើកុំព្យូទ័រនេះ",
-    downloadingProgress: "កំពុងទាញយក · {progress}%",
-    mustHave: "ម៉ូដែលត្រូវតែ",
-    tools: "ឧបករណ៍ដែលវាអាចហៅ",
-    pipeline: "របៀបឆ្លើយសំណួរ",
-    install: "ដំឡើង",
-    alternatives: "ម៉ូដែលផ្សេងទៀតដែលប្រើបាន",
   },
   copyCommand: "ចម្លងពាក្យបញ្ជា៖ {command}",
   chatWidth: {

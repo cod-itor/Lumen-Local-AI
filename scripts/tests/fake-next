@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+. "${SHIM_DIR:?}/_lib.sh"
+log_call "$@"
+case $1 in
+  build) [ -f "$S/offline" ] && { echo "Failed to fetch font \`Inter\`."; echo "URL: https://fonts.googleapis.com/css2?family=Inter"; exit 1; }
+         mkdir -p .next && echo fake-build >.next/BUILD_ID && echo "Compiled successfully"; exit 0 ;;
+  start) serve 3000 node ;;
+esac
+exit 0

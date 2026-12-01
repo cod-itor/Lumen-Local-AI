@@ -6,8 +6,8 @@ import { format } from "@/i18n/messages";
 import { useMessages } from "@/i18n/provider";
 import { cn } from "@/lib/utils";
 import type { LearningPath } from "@/types/learn";
+import { DUR, EASE } from "@/lib/motion";
 
-const EASE = [0.22, 1, 0.36, 1] as const;
 
 export type StepState = "done" | "current" | "locked";
 
@@ -53,10 +53,10 @@ export function PathCard({
         className="relative h-[6px] w-full overflow-hidden rounded-[3px] bg-foreground/8"
       >
         <motion.div
-          className="bg-brand-gradient absolute inset-y-0 left-0 rounded-[3px]"
+          className="bg-brand-gradient absolute inset-0 origin-left rounded-[3px]"
           initial={false}
-          animate={{ width: `${(Math.min(currentStepIndex, total) / total) * 100}%` }}
-          transition={{ duration: 0.3, ease: EASE }}
+          animate={{ scaleX: Math.min(currentStepIndex, total) / Math.max(1, total) }}
+          transition={{ duration: DUR.base, ease: EASE }}
         />
       </div>
 
@@ -80,7 +80,7 @@ export function PathCard({
                 {active && (
                   <motion.span
                     layoutId="learn-step-pill"
-                    transition={{ duration: 0.28, ease: EASE }}
+                    transition={{ duration: DUR.base, ease: EASE }}
                     className="absolute inset-0 rounded-[12px] bg-nav-active shadow-soft"
                   />
                 )}
@@ -107,7 +107,7 @@ function StepMarker({ state, number }: { state: StepState; number: number }) {
             initial={{ scale: 0.4, opacity: 0, rotate: -30 }}
             animate={{ scale: 1, opacity: 1, rotate: 0 }}
             exit={{ scale: 0.6, opacity: 0 }}
-            transition={{ duration: 0.28, ease: EASE }}
+            transition={{ duration: DUR.base, ease: EASE }}
             className="bg-primary-fill flex size-6 items-center justify-center rounded-[12px]"
           >
             <Icon name="learn-check" size={12} />
@@ -118,7 +118,7 @@ function StepMarker({ state, number }: { state: StepState; number: number }) {
             initial={{ scale: 0.6, opacity: 0 }}
             animate={{ scale: 1, opacity: 1 }}
             exit={{ scale: 0.6, opacity: 0 }}
-            transition={{ duration: 0.22, ease: EASE }}
+            transition={{ duration: DUR.base, ease: EASE }}
             className={cn(
               "flex size-6 items-center justify-center rounded-[12px] border-[1.5px] text-[11px] leading-[normal] font-bold transition-colors duration-200",
               state === "current"

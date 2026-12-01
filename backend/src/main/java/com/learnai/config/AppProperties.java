@@ -42,8 +42,9 @@ public record AppProperties(
     public record AiService(@NotBlank String url, String wsUrl, String token, int connectTimeoutMs,
                             int prepareTimeoutS, int generateIdleTimeoutS, int finalizeTimeoutS, int jobTimeoutS) {}
 
+    /** @param guardrailToggles whether a person may switch harness rules off (GUARDRAIL_TOGGLES, rules panel) */
     public record Harness(int turnTtlMinutes, int maxCompletionKb, boolean remoteUrlEnabled,
-                          boolean forceStrictProfile, String providerKeySecret) {}
+                          boolean forceStrictProfile, String providerKeySecret, boolean guardrailToggles) {}
 
     /** Origin (scheme://host[:port]) of the public site, for the CSRF origin check. */
     public String publicOrigin() {

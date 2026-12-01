@@ -1,8 +1,8 @@
 "use client";
 
-import { motion } from "motion/react";
 import Link from "next/link";
 import { useState } from "react";
+import { FeatureNotice } from "@/components/app/setup-notice";
 import { Icon } from "@/components/icon";
 import { format } from "@/i18n/messages";
 import { useMessages } from "@/i18n/provider";
@@ -18,6 +18,7 @@ export function DocumentsHome() {
   const docs = useDocuments();
   const meta = useMaterialMeta();
   const [over, setOver] = useState(false);
+  const off = docs.unavailable !== null;
 
   const remove = async (id: string, name: string) => {
     if (!window.confirm(format(m.removeConfirm, { name }))) return;
@@ -32,34 +33,37 @@ export function DocumentsHome() {
           <p className="text-[13.5px] leading-5 text-muted-foreground">{m.hint}</p>
         </div>
 
-        <motion.button
-          type="button"
-          whileTap={{ scale: 0.99 }}
-          onClick={docs.pick}
-          disabled={!!docs.uploading}
+        <FeatureNotice feature="documents" />
+        {/* Drop target only: "Upload material" in the sidebar is the one upload button (owner: one control per action). */}
+        <div
+          role="region"
+          aria-label={m.dropTitle}
           onDragOver={(e) => {
             e.preventDefault();
-            setOver(true);
+            if (!off) setOver(true);
           }}
           onDragLeave={() => setOver(false)}
           onDrop={(e) => {
             e.preventDefault();
             setOver(false);
             const f = e.dataTransfer.files?.[0];
-            if (f) void docs.uploadAndOpen(f);
+            if (f && !off) void docs.uploadAndOpen(f);
           }}
           className={cn(
-            "flex flex-col items-center gap-2 rounded-[22px] border-[1.5px] border-dashed border-border px-6 py-10 transition-colors hover:bg-accent/50",
+            "flex flex-col items-center gap-2 rounded-[22px] border-[1.5px] border-dashed border-border px-6 py-10 transition-colors",
+            off && "opacity-50",
             over && "border-brand-orange-line bg-brand-orange-soft",
           )}
         >
           <Icon name="doc-upload" size={22} className="text-icon" />
           <span className="text-[14px] font-medium text-foreground">
-            {docs.uploading ? format(m.uploading, { name: docs.uploading }) : over ? m.drop : m.upload}
+            {docs.uploading ? format(m.uploading, { name: docs.uploading }) : over ? m.drop : m.dropTitle}
           </span>
-          <span className="text-[12px] text-muted-foreground">{format(m.limits, { mb: MAX_MB })}</span>
-        </motion.button>
-        {docs.notice && (
+          <span className="text-center text-[12px] text-muted-foreground">
+            {m.dropHint} · {format(m.limits, { mb: MAX_MB })}
+          </span>
+        </div>
+        {docs.notice && docs.notice !== docs.unavailable && (
           <p role="status" className="-mt-3 text-center text-[12.5px] text-orange-foreground">
             {docs.notice}
           </p>

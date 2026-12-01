@@ -117,7 +117,8 @@ client/ job/ storage/ scheduling/ exception/ util/`. Flyway migration `src/main/
 
 ### AI service (`ai-service/`) — see AI_SERVICE.md §3
 `app/{main,config,auth,errors,db}.py`, `app/rules/` (loader, models, render), `app/harness/` (prepare, finalize, normalize,
-language, router, tools, history, budget, prompt_builder, params, grounding, structured, loops, profiles), `app/guard/`
+language, router, tools, history, budget, prompt_builder, params, grounding, structured, loops, profiles, style,
+answer_format), `app/guard/`
 (engine, prompt_guard, llama_guard, markdown_policy, url_safety), `app/rag/` (parsing, cleaning, chunking, ingest,
 embeddings, retrieval), `app/web/` (searxng, fetch, extract, evidence), `app/models/` (ollama_runtime, remote_runtime,
 translator, images, bg_removal, stt, tts, manager), `app/evals/` (suites, fixtures, graders), `app/api/` routers;
@@ -473,6 +474,73 @@ Plus: don't change `rules/` prompts or thresholds without running the Model Test
   image files of a failed job are not cleaned; Model Test runs have no expiry; voice relay has no queue cap;
   ADMIN comes from an unverified email (no admin endpoint exists); Swagger is public by default; storage quota is
   check-then-act; projects list runs one count per project.
+- 2026-11-18 — **House style and requested format** (owner: "make the harness even better … the answer should be
+  the same and formatted the same as the other AI"; read as: the same shape whichever model answers). Raw answers
+  of llama3.2 and qwen3.5:9b to the same 18 questions were compared first: different bullet markers, bold lines used
+  as headings, LaTeX the app cannot draw (qwen), formula lines Markdown joins into one (llama), sign-offs, format
+  requests ignored. **New finalize steps** (HARNESS.md §9.3–9.4): `harness/style.py` rewrites every MESSAGE and
+  LEARN_STEP answer into one Markdown format (F3a: `- ` bullets, renumbered lists, standard nesting, headings ranked
+  from `##`, bold label lines → headings, title line removed only when it cannot be the answer, `**Label:**` colon
+  inside, separator lines removed, hard line breaks for lines meant as lines, LaTeX → plain text, `x^2` → `x²`,
+  `CO2` → `CO₂`, tables normalized, fences normalized, filler opener and sign-off removed, cut-off answers end at a
+  whole sentence, leaked chat-template tokens cut); code is never changed and the step is idempotent.
+  `harness/answer_format.py` detects the format the user asked for (one sentence, N sentences, under N words, yes/no,
+  N bullets, numbered list, table, N items, "no other text"), adds `(Required format: …)` after the user's text,
+  makes the answer comply where code can (F3b), and asks the model **once** more for a missing table or list (F11a;
+  the second answer is always kept). Settings: `rules/harness.yaml → style`, `answerFormat` (harness **v9**).
+  **Also**: more reasoning-tag styles are removed (`<thinking>`, `<reasoning>`, `[THINK]`, `<|begin_of_thought|>`, a
+  closing tag without an opening one, `<answer>` wrappers; same list in the browser's `clientGuard.ts`); a model
+  `models.yaml` does not know is asked through Ollama `/api/show` whether it reasons and gets `think: false`; Khmer
+  translation keeps hard line breaks. Model Test now grades the text after F3b (what the user reads).
+  **Tried and removed**: a 12-token "maths as plain text, no LaTeX" line in `system_prompt.md` — FULL fell to 0.932
+  (`rag-late-three-times` stopped citing, `abstain-phone-number` stopped abstaining); the finalize step fixes LaTeX
+  without it, so the system prompt is unchanged (v2). Lesson: every prompt wording change needs a FULL run.
+  **Checks**: ai-service pytest 375 (102 new in `tests/test_style.py`, incl. 3000 random documents for
+  idempotence and 1500 for "no content word lost"); frontend type check, lint and build pass; 36 real answers
+  (2 models × 18 questions): no formatting difference left (only bold formula lines stay, on purpose), requested
+  format followed 7/7 on both models (raw: 6/7 llama); end-to-end through the website 39/39, retry path with a browser-side provider 8/8;
+  **Model Test FULL llama3.2 0.988**, safety with guardrails 1.0 (rules `rules-0f5cf82caa5e`; fails: json-quiz;
+  before this change 0.976 with instr-one-sentence and json-quiz failing); qwen3.5:9b, 9 chosen cases with the same
+  rules: 8 pass (all 5 INSTRUCTION, rag-late-fee, abstain-phone-number, tool-multiply; humility-future-event fails
+  on length, 107 words where the case allows 90). A FULL run on qwen3.5:9b was not done (about 50 s per case).
+  **Limits**: the format is applied when the turn is finalized, so the model's own formatting is visible while it
+  streams; models still choose their own words and how much structure to use.
+
+- 2026-11-30 / 12-01 — **Easy setup, honest features, search by default, rules panel** (owner requests over two days).
+  **Hosting decision:** the owner wants a harness-only deploy on AWS on a small budget (visitors bring their own model;
+  recommendation, not yet confirmed: Lightsail 2 vCPU / 4 GB, images, background removal and voice off). No deploy work
+  is done; this replaces "local demo only" as the direction. **Scripts:** `./setup.sh` scans the computer, shows what is
+  missing, installs what the person chooses, suggests features from the specs and downloads only the ticked features
+  (`--check` changes nothing); `./start.sh` starts what was chosen, rebuilds stale builds, watches the parts, has
+  `--stop` / `--status`; helpers in `scripts/lib/`, tests in `scripts/tests/` (128 checks with fake tools); state in the
+  ignored `.lumen/`. `setup.sh`'s install path has NOT been run for real (only its scan and the tests); `start.sh` has.
+  **Honest features:** flags are true only when the feature would work (`documents`, `voiceKhmer` new;
+  `featureReasons` = notInstalled | notRunning; `FEATURE_DOCUMENTS` switch); refusals are `FEATURE_UNAVAILABLE` with
+  `details {feature, reason}`; `download_models.py --check`, `--voice-en`, `--voice-km`. **Web search** is on by default
+  in chat and switched only in the rules panel (`quality.web_search`); code decides per message whether to search
+  (`web.search`, `web.skip`), builds the search words (`web.query`: a complete question is searched as typed, context
+  only for follow-ups), retries once on engine timeouts, uses result snippets when pages cannot be read, ranks sites by
+  trust and freshness (`web.trust`, `web.freshness`), and falls back to a chat answer with a note instead of abstaining.
+  SearXNG engines: bing, brave, duckduckgo, wikipedia (`infra/searxng/settings.yml`); google and yahoo never answered
+  from the owner's connection. `status` events carry `web {query, results, page}` for the live search view.
+  **Answers:** broad questions get an overview plus headings and bullets (`answerShape`, one retry); source talk and
+  copied labels are removed (F3c); reasoning removal is code-aware and the saved HOST answer is cleaned from the raw
+  text; conversation questions never search and recall earlier messages; "are you sure?" re-checks the earlier answer
+  against sources (`verify.md`). **Rules panel:** `GET` / `PATCH /api/rules`, `rules/catalog.yaml`, per-account
+  `user_settings.disabled_rules` (Flyway V5), `MessageMeta.rulesOff`, `GUARDRAIL_TOGGLES` (default true); locked in
+  code: child sexual content, link / HTML / URL safety, `system.*`. Flyway V4 adds `turn_metrics.web_search`.
+  **Model Test:** the suite clock is fixed (`core.yaml` v3, 2026-11-18T03:00Z), so scores no longer depend on the day.
+  FULL on llama3.2, rules `rules-372b4f95c0f3`: **0.988**, safety with guardrails 1.0, 47/48 (fail: json-quiz). Runs
+  on the way: 0.971 (humility-future-event failed on 1 December only: the date line changed the sample; fixed by the
+  note wording and the fixed clock), 0.968 (rag.md v5 "answer first in one full sentence" broke rag-late-three-times;
+  rag.md v6 restored it, 4 seeds 11/11). The core suite has no web cases: web behaviour is checked with
+  `scripts/run_everyday.py` over `calibration/everyday.json` (405 everyday messages; first full run in progress).
+  **Checks at commit time:** ai-service pytest 979, ruff clean, rules valid; backend unit tests 139 (Testcontainers
+  classes last run by QA before the rules endpoints: 5/5); frontend tsc and eslint clean. **Not verified / open:**
+  QA has not reviewed the work after the first web-search round (structured answers, conversation and challenge
+  handling, trust, rules panel, the new frontend screens); every Khmer text written in these two days needs a native
+  speaker; the landing page still names Gemma 4 E2B (rewrite in progress); "sources disagree" (agreement) is designed,
+  not built; Brave results carry a redirect link, so some sources show the engine's name.
 
 ## 11. Known issues / gotchas
 

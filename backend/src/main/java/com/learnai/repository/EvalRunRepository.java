@@ -22,4 +22,8 @@ public interface EvalRunRepository extends JpaRepository<EvalRun, UUID> {
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select r from EvalRun r where r.id = :id")
     Optional<EvalRun> findForUpdate(UUID id);
+
+    /** The run's suite id only: the run itself is not loaded, so a later {@link #findForUpdate} reads it fresh. */
+    @Query("select r.suite from EvalRun r where r.id = :id and r.userId = :userId")
+    Optional<String> findSuite(UUID id, UUID userId);
 }

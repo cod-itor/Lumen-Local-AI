@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+. "$(dirname "$0")/_lib.sh"
+log_call "$@"
+all="$*"
+case $all in
+  *-iTCP:*) p=${all#*-iTCP:}; p=${p%% *}
+    if alive_port "$p"; then pid=$(cat "$S/port.$p"); echo "p$pid"; echo "c$(cat "$S/name.$pid" 2>/dev/null || echo fake)"; fi ;;
+  *"-d cwd"*) pid=$(printf '%s' "$*" | sed -E 's/.*-p ([0-9]+).*/\1/'); [ -f "$S/cwd.$pid" ] && echo "n$(cat "$S/cwd.$pid")" ;;
+esac
+exit 0

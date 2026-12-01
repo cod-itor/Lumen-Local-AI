@@ -1,8 +1,10 @@
 package com.learnai.harness;
 
+import com.learnai.dto.request.HarnessTurnRequest;
 import com.learnai.entity.GuardEvent;
 import com.learnai.entity.HarnessTurn;
 import com.learnai.entity.TurnMetrics;
+import com.learnai.harness.task.TaskHandler;
 import com.learnai.harness.task.TaskHandlers;
 import com.learnai.repository.GuardEventRepository;
 import com.learnai.repository.HarnessTurnRepository;
@@ -18,6 +20,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.JsonNodeFactory;
 
+import java.util.Set;
 import java.util.UUID;
 
 /** Side effects of terminal turns and the per-turn metrics row (BACKEND.md §7.4 step 5, §7.9). */
@@ -84,6 +87,17 @@ public class TurnOutcomeService {
         }
     }
 
+    /** A task turn refused before it was created (FEATURE_UNAVAILABLE): the task's own record of it. */
+    public void onRefused(TaskHandler handler, UUID userId, HarnessTurnRequest r, String errorCode) {
+        try {
+            TransactionTemplate own = new TransactionTemplate(txManager);
+            own.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+            own.executeWithoutResult(s -> handler.onRefused(userId, r, errorCode));
+        } catch (RuntimeException e) {
+            log.warn("refusal side effects failed for a {} turn", r.task(), e);
+        }
+    }
+
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public void writeMetrics(UUID turnId, JsonNode finalizeMetrics, JsonNode stats, String finishReason) {
         try {
@@ -116,7 +130,20 @@ public class TurnOutcomeService {
                 .jsonAttempts(fin != null && fin.hasNonNull("jsonAttempts") ? (short) fin.get("jsonAttempts").asInt()
                         : null)
                 .status(turns.findById(turnId).map(x -> x.getStatus().name()).orElse("FAILED"))
+                .webSearch(webOutcome(t, ctx))
                 .build());
+    }
+
+    private static final Set<String> WEB_OUTCOMES = Set.of("SEARCHED", "SKIPPED", "NO_RESULTS", "UNAVAILABLE");
+
+    /**
+     * What happened to the web search the turn asked for, as the AI service reports it; null when the turn did not ask
+     * or the key is absent. An unknown value is null too, so it cannot overflow the column and lose the whole row.
+     */
+    private static String webOutcome(HarnessTurn t, JsonNode ctx) {
+        if (t.getRequest() == null || !t.getRequest().path("webSearch").asBoolean(false)) return null;
+        String o = text(ctx, "webOutcome");
+        return o != null && WEB_OUTCOMES.contains(o) ? o : null; // Set.of(...).contains(null) throws
     }
 
     private static String text(JsonNode n, String f) {

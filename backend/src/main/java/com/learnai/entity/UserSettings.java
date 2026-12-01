@@ -6,6 +6,7 @@ import com.learnai.entity.enums.OutputLanguage;
 import com.learnai.entity.enums.Theme;
 import com.learnai.entity.enums.UiLanguage;
 import jakarta.persistence.Column;
+import jakarta.persistence.Convert;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
 import jakarta.persistence.Enumerated;
@@ -21,6 +22,8 @@ import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
 import org.hibernate.annotations.UpdateTimestamp;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.JsonNodeFactory;
 
 import java.math.BigDecimal;
 import java.time.Instant;
@@ -70,6 +73,12 @@ public class UserSettings {
     @Column(name = "ask_before_search", nullable = false)
     @Builder.Default
     private boolean askBeforeSearch = false;
+
+    /** Rule ids this person switched off in the rules panel (JSON array of strings; the AI service is the authority). */
+    @Convert(converter = JsonNodeConverter.class)
+    @Column(name = "disabled_rules", nullable = false, columnDefinition = "jsonb")
+    @Builder.Default
+    private JsonNode disabledRules = JsonNodeFactory.instance.arrayNode();
 
     @Enumerated(EnumType.STRING)
     @Column(name = "guard_profile", nullable = false, length = 8)

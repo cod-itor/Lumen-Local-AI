@@ -6,6 +6,7 @@ import math
 
 import httpx
 
+from app import features
 from app.config import get_settings
 from app.errors import ServiceError
 
@@ -48,9 +49,9 @@ async def embed(texts: list[str]) -> list[list[float]]:
                     raise ServiceError("EMBED_FAILED", "The embedding model returned too few vectors.", 502)
                 out += [_unit(v) for v in vecs]
     except httpx.HTTPError as e:
-        raise ServiceError(
-            "EMBED_FAILED", "The embedding model is not available. Is Ollama running?", 503, {"retryable": True}
-        ) from e
+        if isinstance(e, httpx.HTTPStatusError) and e.response.status_code == 404:
+            raise features.unavailable("documents") from e  # Ollama answers 404 for a model it does not have
+        raise features.not_reachable("documents") from e  # EMBED_FAILED, as before
     for v in out:
         if len(v) != s.embed_dim:
             raise ServiceError("EMBED_FAILED", f"Embedding size {len(v)} does not match EMBED_DIM={s.embed_dim}.", 500)

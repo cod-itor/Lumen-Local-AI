@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+. "$(dirname "$0")/_lib.sh"
+log_call "$@"
+echo "System-wide memory free percentage: 50%"; exit 0

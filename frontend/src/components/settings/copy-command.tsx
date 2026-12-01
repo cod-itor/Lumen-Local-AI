@@ -14,7 +14,7 @@ export function CopyCommand({ value }: { value: string }) {
   useEffect(() => () => clearTimeout(timer.current), []);
   const isLink = value.startsWith("https://");
 
-  if (!value.startsWith("ollama") && !isLink) {
+  if (!value.startsWith("ollama") && !value.startsWith("./") && !isLink) {
     return <p className="text-[13.5px] text-muted-foreground">{value}</p>;
   }
 

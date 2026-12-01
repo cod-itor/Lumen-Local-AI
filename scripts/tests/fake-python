@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# The AI service's Python in a test sandbox: answers the two helper scripts setup and start use.
+S=${SHIM_STATE:?}
+echo "python $*" >>"$S/calls.log"
+args="$*"
+case $args in
+  *"-c import sys"*) exit 0 ;;
+  *download_models.py*--check*)
+    for p in voice-en voice-km translation background images; do
+      st=missing
+      [ -f "$S/piece.$p" ] && st=installed
+      [ -f "$S/piece.$p.incomplete" ] && st=incomplete
+      printf '%s\t%s\t%s\t%s\n' "$p" "$st" 300 "$PWD/models/$p"
+    done
+    exit 0 ;;
+  *download_models.py*)
+    flag=${args##*--}
+    [ -f "$S/fail.piece" ] && { echo "Download failed: HTTP 503 from huggingface.co"; exit 1; }
+    touch "$S/piece.$flag"; mkdir -p "models/$flag"; echo "fake file" >"models/$flag/model.bin"
+    echo "downloaded $flag"; exit 0 ;;
+  *validate_rules.py*)
+    [ -f "$S/rules.bad" ] && { echo "RulesInvalid: modes/chat.md: missing YAML front matter"; exit 1; }
+    echo "rules ok"; exit 0 ;;
+esac
+exit 0

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import Any
 from uuid import UUID
@@ -211,3 +212,43 @@ async def chunk_embeddings(ids: list[str]) -> dict[str, list[float]]:
     async with db.pool().connection() as conn:
         cur = await conn.execute("SELECT id, embedding FROM chunks WHERE id = ANY(%s)", ([UUID(i) for i in ids],))
         return {str(row[0]): row[1].to_list() for row in await cur.fetchall()}
+
+
+_BLOCK_START = re.compile(r"^(#{1,6}\s|\||[-*+•]\s|\d{1,3}[.)]\s|`{3}|~{3})")
+
+
+def merge_adjacent(hits: list[Hit]) -> list[list[Hit]]:
+    """Passages next to each other in one document (same page, ordinals one apart) become one source, so a small
+    file is not cited as four sources. Groups keep the order of their best passage; inside a group, reading order."""
+    groups: list[list[Hit]] = []
+    for h in hits:
+        near = [
+            g
+            for g in groups
+            if any(x.document_id == h.document_id and x.page == h.page and abs(x.ordinal - h.ordinal) == 1 for x in g)
+        ]
+        if not near:
+            groups.append([h])
+            continue
+        near[0].append(h)
+        for g in near[1:]:  # the passage joins two groups: they are one now
+            near[0].extend(g)
+            groups.remove(g)
+    for g in groups:
+        g.sort(key=lambda x: x.ordinal)
+    return groups
+
+
+def joined_text(group: list[Hit], english: bool = False) -> str:
+    """The text of a merged source in reading order, without the overlap between neighbouring chunks (their
+    offsets count the same page text)."""
+    if english or len(group) == 1 or any(h.start is None or h.end is None for h in group):
+        return "\n…\n".join((h.text_en or h.text) if english else h.text for h in group)
+    out = group[0].text
+    for prev, nxt in zip(group, group[1:], strict=False):
+        overlap = int(prev.end) - int(nxt.start)  # type: ignore[arg-type]
+        if overlap >= len(nxt.text):
+            continue
+        gap = "\n" if _BLOCK_START.match(nxt.text) else " "  # a Markdown line (heading, row, item, code) or prose
+        out += nxt.text[overlap:] if overlap > 0 else gap + nxt.text
+    return out

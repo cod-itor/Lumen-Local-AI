@@ -6,12 +6,14 @@ import { api, ApiError } from "@/lib/api";
 /** Voice input (FRONTEND.md §10): token → WebSocket to the backend relay → 16 kHz PCM frames → partial/final text. */
 export type VoiceError = "PERMISSION" | "VOICE_BUSY" | "FEATURE_UNAVAILABLE" | "FAILED";
 export type VoiceState = "idle" | "connecting" | "listening" | "stopping";
+/** A non-fatal note from the server; listening goes on. KHMER_MISSING: Khmer speech heard, Khmer voice not installed. */
+export type VoiceNotice = "KHMER_MISSING";
 
 type ServerMsg =
   | { type: "ready" }
   | { type: "partial"; text: string }
   | { type: "final"; text: string; language: string }
-  | { type: "error"; code: string; message: string };
+  | { type: "error"; code: string; message: string; details?: { feature?: unknown } | null };
 
 const WS_URL = process.env.NEXT_PUBLIC_WS_URL ?? "ws://localhost:8080";
 
@@ -19,6 +21,7 @@ export function useVoice(onFinal: (text: string) => void, lang: "EN" | "KM" | "A
   const [state, setState] = useState<VoiceState>("idle");
   const [partial, setPartial] = useState("");
   const [error, setError] = useState<VoiceError | null>(null);
+  const [notice, setNotice] = useState<VoiceNotice | null>(null);
   const [level, setLevel] = useState(0);
   const parts = useRef<{ ws?: WebSocket; ctx?: AudioContext; stream?: MediaStream; node?: AudioWorkletNode }>({});
   const finalRef = useRef(onFinal);
@@ -44,6 +47,7 @@ export function useVoice(onFinal: (text: string) => void, lang: "EN" | "KM" | "A
   const start = useCallback(async () => {
     if (parts.current.ws) return;
     setError(null);
+    setNotice(null);
     setState("connecting");
     let stream: MediaStream;
     try {
@@ -106,7 +110,9 @@ export function useVoice(onFinal: (text: string) => void, lang: "EN" | "KM" | "A
         setPartial("");
         if (msg.text.trim()) finalRef.current(msg.text.trim());
       } else if (msg.type === "error") {
-        setError(msg.code === "VOICE_BUSY" || msg.code === "FEATURE_UNAVAILABLE" ? msg.code : "FAILED");
+        // Khmer speech while Khmer voice input is not installed: that utterance is dropped, the connection stays open.
+        if (msg.code === "FEATURE_UNAVAILABLE" && msg.details?.feature === "voiceKhmer") setNotice("KHMER_MISSING");
+        else setError(msg.code === "VOICE_BUSY" || msg.code === "FEATURE_UNAVAILABLE" ? msg.code : "FAILED");
       }
     };
     ws.onclose = () => cleanup();
@@ -126,5 +132,5 @@ export function useVoice(onFinal: (text: string) => void, lang: "EN" | "KM" | "A
     } else cleanup();
   }, [cleanup]);
 
-  return { state, partial, error, level, start, stop, clearError: () => setError(null) };
+  return { state, partial, error, notice, level, start, stop, clearError: () => setError(null) };
 }

@@ -11,15 +11,40 @@ def is_follow_up(text: str, r: Rules) -> bool:
     return any(p.search(text.strip()) for p in r.patterns.get("router.followUpPatterns", []))
 
 
+def points_back(text: str, r: Rules) -> bool:
+    """A message about the earlier answer, not a new question: a follow-up ("tell me more", "answer in Khmer") or a
+    rewrite / reformat request the web skip rule treats as pointing back ("make it shorter", "as a table")."""
+    from app.harness.router import POINTING_BACK
+
+    t = text.strip()
+    return (
+        is_follow_up(t, r)
+        or any(p.search(t) for p in r.patterns.get("web.skip", []))
+        or any(p.search(t) for i in POINTING_BACK for p in r.patterns.get(f"router.{i}", []))
+    )
+
+
 def topic(history: list[dict[str, Any]], previous: str | None, r: Rules) -> str | None:
     """The last earlier user message that is a real question (not itself a follow-up), newest first."""
     users = [str(m.get("content") or "") for m in history if str(m.get("role") or "").lower() == "user"]
     if previous and (not users or users[-1].strip() != previous.strip()):
         users.append(previous)
-    for text in reversed(users):
-        if text.strip() and not is_follow_up(text, r):
-            return text.strip()
-    return None
+    from app.web.evidence import continuation, continues, resolve
+
+    about_user = r.patterns.get("router.conversation.recallPatterns", [])  # "my name is Dara" is not a topic
+    real = [
+        t.strip() for t in users if t.strip() and not points_back(t, r) and not any(p.search(t) for p in about_user)
+    ]
+    if not real:
+        return None
+    start = len(real) - 1  # "prime minister of cambodia" → "how old is he" → "who was his wife": resolve the chain
+    while start > 0 and continues(real[start], r):
+        start -= 1
+    out = real[start]
+    for t in real[start + 1 :]:
+        if continuation(t, r) != "PRONOUN":  # "and germany?", "right now" change the question; "how old is he" asks
+            out = resolve(out, t, r)  # something else about the same subject, so the next one starts from it again
+    return out
 
 
 def turn_output_language(

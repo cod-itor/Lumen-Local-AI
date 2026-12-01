@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+. "$(dirname "$0")/_lib.sh"
+log_call "$@"
+case "$*" in
+  *batt*) echo "Now drawing from 'AC Power'"; printf ' -InternalBattery-0 (id=1)\t100%%; charged; 0:00 remaining present: true\n' ;;
+  *) echo " lowpowermode         0" ;;
+esac
+exit 0

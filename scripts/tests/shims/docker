@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+. "$(dirname "$0")/_lib.sh"
+log_call "$@"
+case "$*" in *"down"*"-v"* | *"volume rm"* | *"system prune"* | *"rm -f"*) echo "docker $*" >>"$S/forbidden.log" ;; esac
+up() { [ -f "$S/docker.up" ]; }
+img_of() { case $1 in postgres) echo pgvector_pgvector_pg16 ;; searxng) echo searxng_searxng_2026.10.24-ef0ec03da ;; esac; }
+case $1 in
+  --version) echo "Docker version 29.8.0, build fake"; exit 0 ;;
+  info) up || { echo "Cannot connect to the Docker daemon at unix:///var/run/docker.sock" >&2; exit 1; }
+        case "$*" in *MemTotal*) echo 8589934592 ;; *) echo 29.8.0 ;; esac; exit 0 ;;
+  context) echo default; exit 0 ;;
+  image) up || exit 1; [ -f "$S/img.$(printf '%s' "$3" | tr '/:' '__')" ]; exit ;;
+  volume) exit 1 ;;
+  inspect) up || exit 1; case "$*" in *Health*) echo healthy ;; *working_dir*) cat "$S/second-copy" 2>/dev/null ;; esac; exit 0 ;;
+  port) exit 1 ;;
+  compose)
+    shift
+    while [ $# -gt 0 ]; do case $1 in --project-directory | -f) shift 2 ;; *) break ;; esac; done
+    case $1 in
+      version) echo 5.5.1; exit 0 ;;
+      ps) up || exit 1
+          if [ "$2" = -q ]; then [ -f "$S/run.$3" ] && echo "cid-$3"
+          else for f in "$S"/run.*; do [ -f "$f" ] && echo "${f##*/run.}"; done; fi
+          exit 0 ;;
+      up) up || exit 1; shift
+          for a in "$@"; do case $a in -d | --pull | never) ;; *)
+            [ -f "$S/img.$(img_of "$a")" ] || { echo "Error: No such image for service $a (pull policy never)"; exit 1; }
+            touch "$S/run.$a" ;; esac; done
+          exit 0 ;;
+      stop) shift; for a in "$@"; do rm -f "$S/run.$a"; done; exit 0 ;;
+      pull) shift; [ -f "$S/fail.docker-pull" ] && { echo "Error: toomanyrequests"; exit 1; }
+            for a in "$@"; do touch "$S/img.$(img_of "$a")"; done; exit 0 ;;
+      logs) echo "fake postgres log"; exit 0 ;;
+    esac ;;
+esac
+exit 0

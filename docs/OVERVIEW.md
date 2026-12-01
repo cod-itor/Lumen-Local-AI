@@ -111,7 +111,7 @@ Order: Docker services → Ollama → AI service → backend → frontend.
 ```bash
 docker compose up -d postgres searxng
 ollama pull gemma4:e2b-it-qat && ollama pull embeddinggemma
-(cd ai-service && uv sync && python scripts/download_models.py && uvicorn app.main:app --port 8001)
+(cd ai-service && uv sync && uv run python scripts/download_models.py --voice --translation --background && uv run uvicorn app.main:app --port 8001)   # per-feature downloads; --check lists what is installed
 (cd backend && ./mvnw spring-boot:run)
 (cd frontend && pnpm dev)
 ```

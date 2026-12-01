@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+. "$(dirname "$0")/_lib.sh"
+log_call "$@"
+url='' w='' prev='' head=0 null=0
+for a in "$@"; do
+  case $a in http://* | https://*) url=$a ;; -I) head=1 ;; esac
+  [ "$prev" = -w ] && w=$a
+  [ "$prev" = -o ] && [ "$a" = /dev/null ] && null=1
+  prev=$a
+done
+fail() { [ -n "$w" ] && printf '000'; exit "${1:-7}"; }
+body=''
+case $url in
+  http://captive.apple.com/*) [ -f "$S/offline" ] && fail 7; body='<HTML><HEAD><TITLE>Success</TITLE></HEAD><BODY>Success</BODY></HTML>' ;;
+  http://127.0.0.1:11434/api/version) { alive_port 11434 || [ -f "$S/ollama.app" ]; } || fail 7
+      body="{\"version\":\"$(cat "$S/ollama.version" 2>/dev/null || echo 0.33.2)\"}" ;;
+  http://127.0.0.1:11434/api/tags) { alive_port 11434 || [ -f "$S/ollama.app" ]; } || fail 7
+      body="{\"models\":[$(awk '{ printf "%s{\"name\":\"%s\",\"model\":\"%s\",\"size\":%s,\"details\":{\"format\":\"gguf\"}}", (NR > 1 ? "," : ""), $1, $1, $2 }' "$S/models" 2>/dev/null)]}" ;;
+  http://127.0.0.1:8001/health) alive_port 8001 || fail 7; cat >/dev/null; body='{"status":"ok","ollama":true,"db":true,"profile":"full"}' ;;
+  http://127.0.0.1:8080/actuator/health) alive_port 8080 || fail 7; body='{"groups":["liveness","readiness"],"status":"UP"}' ;;
+  http://127.0.0.1:3000/*) alive_port 3000 || fail 7; body='<html><title>Lumen</title></html>' ;;
+  http://127.0.0.1:8888/*) [ -f "$S/run.searxng" ] || fail 7; body=OK ;;
+  https://*) [ -f "$S/offline" ] && fail 6
+      [ "$head" = 1 ] && body=$(printf 'HTTP/2 200\r\ndate: %s\r\n' "$(LC_ALL=C date -u '+%a, %d %b %Y %H:%M:%S GMT')") ;;
+  *) fail 7 ;;
+esac
+if [ -n "$w" ]; then printf '%s' "${w//\%\{http_code\}/200}"; elif [ "$null" = 0 ]; then printf '%s\n' "$body"; fi
+exit 0

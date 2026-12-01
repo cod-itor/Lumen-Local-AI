@@ -42,7 +42,7 @@
   --secondary: #e9e2db;
   --secondary-foreground: #1c1c1e;
   --muted: #ece7e2;
-  --muted-foreground: #6b6b70;
+  --muted-foreground: #5c5c61; /* ≥ 5.2:1 on every light surface (was #6b6b70, 4.1:1 on surface-muted) */
   --accent: rgb(255 255 255 / 0.75);
   --accent-foreground: #1c1c1e;
   --destructive: #e5484d;
@@ -61,8 +61,8 @@
   /* Extra Figma text tones */
   --foreground-secondary: #2c2c2e;
   --foreground-tertiary: #3a3a3c;
-  --subtle: #8a8a8f;
-  --placeholder: #8e8e93;
+  --subtle: #66666b; /* ≥ 4.5:1 on every light surface (was #8a8a8f, 2.7–3.4:1) */
+  --placeholder: #707075; /* input hints; ≥ 4.3:1 on the page (was #8e8e93) */
   --faint: #b9b9be;
   --icon: #55555a;
 
@@ -96,8 +96,8 @@
   --tint-to: #fbd3ae;
 
   /* Theme-dependent accents */
-  --success-foreground: #2e9e4f;
-  --orange-foreground: #c8692a;
+  --success-foreground: #1e7339; /* ≥ 4.5:1 for small text (was #2e9e4f, 3.0:1) */
+  --orange-foreground: #9a4e1a; /* ≥ 4.5:1 for small text (was #c8692a, 3.3:1) */
   --brand-blue-soft: rgb(156 196 242 / 0.14);
   --brand-orange-soft: rgb(247 174 104 / 0.14);
   --glow-blue: rgb(156 196 242 / 0.35);
@@ -143,8 +143,8 @@
 
   --foreground-secondary: #e5e5e7;
   --foreground-tertiary: #d1d1d6;
-  --subtle: #7c7c82;
-  --placeholder: #7c7c82;
+  --subtle: #909096; /* ≥ 4.4:1 on dark panels (was #7c7c82, 3.4:1) */
+  --placeholder: #87878d;
   --faint: #55555a;
   --icon: #a1a1a6;
 

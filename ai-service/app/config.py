@@ -57,6 +57,7 @@ class Settings(BaseSettings):
 
     # Optional per-feature overrides of the profile defaults (AI_SERVICE.md §1).
     feature_host_chat: bool | None = None
+    feature_documents: bool | None = None
     feature_web_search: bool | None = None
     feature_translation: bool | None = None
     feature_voice: bool | None = None

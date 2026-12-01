@@ -11,6 +11,7 @@ import { useMessages } from "@/i18n/provider";
 import { cn } from "@/lib/utils";
 import type { Material } from "@/types/documents";
 import { FileBadge, useMaterialMeta } from "./file-badge";
+import { DUR } from "@/lib/motion";
 
 /**
  * Pick which materials the answer is grounded in (multi-file RAG). The open
@@ -160,7 +161,7 @@ function NumberSwap({ value }: { value: number }) {
           initial={{ y: "100%", opacity: 0 }}
           animate={{ y: 0, opacity: 1 }}
           exit={{ y: "-100%", opacity: 0 }}
-          transition={{ duration: 0.18 }}
+          transition={{ duration: DUR.fast }}
         >
           {value}
         </motion.span>

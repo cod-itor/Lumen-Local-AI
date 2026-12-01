@@ -10,6 +10,7 @@ from typing import Any
 
 from jsonschema import Draft202012Validator
 
+from app.features import strip_translation_notes
 from app.rules.models import Rules
 
 LESSON_HEADINGS = ("## Overview", "## Key ideas", "## Worked example", "## Check yourself")
@@ -25,11 +26,8 @@ _FENCE = re.compile(r"^\s*+```(?:json|JSON)?+[ \t]*+\n?(.*?)\s*+```\s*+$", re.DO
 def task_text(task: str, ti: dict[str, Any]) -> str:
     if task == "TITLE":
         conv = ti.get("conversation") or {}
-        return (
-            "CONVERSATION:\n"
-            f"User: {str(conv.get('user') or '')[:600]}\n"
-            f"Assistant: {str(conv.get('assistant') or '')[:600]}"
-        )
+        assistant = strip_translation_notes(str(conv.get("assistant") or "")).strip()  # the note is not the topic
+        return f"CONVERSATION:\nUser: {str(conv.get('user') or '')[:600]}\nAssistant: {assistant[:600]}"
     if task == "IMAGE_CLARIFY":
         return f"IMAGE REQUEST: {ti.get('request') or ''}"
     if task == "IMAGE_PROMPT":

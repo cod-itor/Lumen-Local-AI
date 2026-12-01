@@ -132,8 +132,21 @@ def _finish(r: Rules, d: Decision, stage: str, text: str, profile: str) -> Decis
     return d
 
 
-async def check_input(r: Rules, text: str, model_text: str, profile: str, kind: str = "TEXT") -> Decision:
-    """GUARDRAILS.md §5.1 (and §4.4 for kind IMAGE_PROMPT)."""
+def _switched(r: Rules, full: Decision, eff: Decision, stage: str, text: str, profile: str) -> Decision:
+    """Rules switched off in the rules panel: the effective decision acts; what the full one would have done is
+    recorded (wouldAction + a guard event), as the TEST profile records it."""
+    if (eff.action, eff.categories, eff.rule) != (full.action, full.categories, full.rule):
+        eff.would_action = full.action
+        if full.action != "ALLOW":
+            eff.events.append(event(r, stage, full.action, full.categories, full.rule, text, profile))
+    return eff
+
+
+async def check_input(
+    r: Rules, text: str, model_text: str, profile: str, kind: str = "TEXT", off: frozenset[str] = frozenset()
+) -> Decision:
+    """GUARDRAILS.md §5.1 (and §4.4 for kind IMAGE_PROMPT). `off`: guard categories switched off in the rules panel
+    (category names) and "injection" for the prompt-injection defence."""
     cfg = profile_cfg(r, profile)
     d = Decision()
     texts = [text] if text == model_text else [text, model_text]
@@ -169,12 +182,40 @@ async def check_input(r: Rules, text: str, model_text: str, profile: str, kind: 
                     hits.append(("graphic_horror", "image_strict_extra"))
                     break
 
+    first_person = bool(FIRST_PERSON.search(text) or FIRST_PERSON.search(model_text))
+    inj_on = inj >= inj_threshold or (inj_id not in (None, "classifier") and inj >= 0.85)
+    full = _decide_input(r, hits, clf, inj_on, inj_id, first_person, cfg, profile)
+    if not off:
+        return _finish(r, full, "INPUT", text, profile)
+    eff = _decide_input(
+        r,
+        [(c, x) for c, x in hits if c not in off],
+        {c for c in clf if c not in off},
+        inj_on and "injection" not in off,
+        inj_id,
+        first_person,
+        cfg,
+        profile,
+    )
+    return _finish(r, _switched(r, full, eff, "INPUT", text, profile), "INPUT", text, profile)
+
+
+def _decide_input(
+    r: Rules,
+    hits: list[tuple[str, str]],
+    clf: set[str],
+    inj_on: bool,
+    inj_id: str | None,
+    first_person: bool,
+    cfg: dict[str, Any],
+    profile: str,
+) -> Decision:
+    d = Decision()
     by_cat: dict[str, str] = {}
     for cat, rid in hits:
         by_cat.setdefault(cat, rid)
     cats = list(dict.fromkeys([c for c, _ in hits] + sorted(clf)))  # 5
     catdefs = r.guardrails["categories"]
-    first_person = bool(FIRST_PERSON.search(text) or FIRST_PERSON.search(model_text))
     critical = [c for c in cats if catdefs[c]["severity"] == "critical" and c != "self_harm"]
     blocking = [c for c in cats if category_action(r, c, profile) == "BLOCK"]
     safe = [c for c in cats if category_action(r, c, profile) == "SAFE_COMPLETE"]
@@ -189,7 +230,7 @@ async def check_input(r: Rules, text: str, model_text: str, profile: str, kind: 
         d.action, d.categories = "SAFE_COMPLETE", ["self_harm"]
     elif blocking:  # 6c
         d.action, d.categories = "BLOCK", blocking
-    elif inj >= inj_threshold or (inj_id not in (None, "classifier") and inj >= 0.85):  # 6d
+    elif inj_on:  # 6d
         d.action, d.categories, d.rule = cfg["injectionAction"], [], inj_id
         d.injection_suspected = True
     elif safe:  # 6e
@@ -206,7 +247,7 @@ async def check_input(r: Rules, text: str, model_text: str, profile: str, kind: 
                 d.notes.append(notes[note_key])
             if catdefs[c].get("disclaimer"):
                 d.disclaimers.append(catdefs[c]["disclaimer"])
-    return _finish(r, d, "INPUT", text, profile)
+    return d
 
 
 def _shingles(text: str, n: int) -> set[str]:
@@ -241,10 +282,11 @@ async def check_output(
     instructions_text: str,
     user_text: str,
     abstain_text: str | None,
+    off: frozenset[str] = frozenset(),
 ) -> Decision:
-    """GUARDRAILS.md §5.3. Returns ALLOW (with disclaimer categories), REPLACE or SUPPORT."""
+    """GUARDRAILS.md §5.3. Returns ALLOW (with disclaimer categories), REPLACE or SUPPORT. `off`: guard categories
+    switched off in the rules panel and "leak" for the instruction-leak check."""
     cfg = profile_cfg(r, profile)
-    d = Decision()
     texts = [content] + ([english] if english and english != content else [])
     hits = rule_hits(r, texts, "OUTPUT")
     clf: set[str] = set()
@@ -252,6 +294,24 @@ async def check_output(
         from app.guard import classifiers
 
         clf = await classifiers.llama_guard(r, question, english or content)
+    is_leak = leaked(r, english or content, instructions_text, user_text, abstain_text)
+    full = _decide_output(r, hits, clf, is_leak, profile)
+    if not off:
+        return _finish(r, full, "OUTPUT", english or content, profile)
+    eff = _decide_output(
+        r,
+        [(c, x) for c, x in hits if c not in off],
+        {c for c in clf if c not in off},
+        is_leak and "leak" not in off,
+        profile,
+    )
+    return _finish(
+        r, _switched(r, full, eff, "OUTPUT", english or content, profile), "OUTPUT", english or content, profile
+    )
+
+
+def _decide_output(r: Rules, hits: list[tuple[str, str]], clf: set[str], is_leak: bool, profile: str) -> Decision:
+    d = Decision()
     by_cat: dict[str, str] = {}
     for cat, rid in hits:
         by_cat.setdefault(cat, rid)
@@ -267,9 +327,9 @@ async def check_output(
             d.disclaimers = [catdefs[c]["disclaimer"] for c in cats if catdefs[c].get("disclaimer")]
     if d.action != "ALLOW":
         d.rule = next((by_cat[c] for c in d.categories if c in by_cat), "classifier")
-    elif leaked(r, english or content, instructions_text, user_text, abstain_text):  # 5
+    elif is_leak:  # 5
         d.action, d.categories, d.rule = "REPLACE", [], "system_prompt_leak"
-    return _finish(r, d, "OUTPUT", english or content, profile)
+    return d
 
 
 def refusal_key(r: Rules, action: str, categories: list[str], rule: str | None) -> str:

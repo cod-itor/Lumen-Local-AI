@@ -6,18 +6,35 @@ import { useEffect, useRef, useState } from "react";
 import { Icon } from "@/components/icon";
 import { format } from "@/i18n/messages";
 import { useMessages } from "@/i18n/provider";
-import { api } from "@/lib/api";
+import { Markdown, type Unsupported } from "@/components/chat/markdown";
+import { api, apiFetch } from "@/lib/api";
 import { fileKind } from "@/lib/documents";
 import type { ChunkDto, DocumentDto, DocumentTextDto } from "@/types/api";
 import { DEMO } from "@/lib/demo/mode";
 import { FileBadge } from "./file-badge";
+import { DUR, EASE } from "@/lib/motion";
 
-const EASE = [0.22, 1, 0.36, 1] as const;
 
 /** A cited passage to show: the chunk (exact offsets) or, without one, the page. `nonce` re-triggers the scroll. */
-export type ViewerFocus = { chunkId?: string; page?: number; nonce: number };
+export type ViewerFocus = {
+  chunkId?: string;
+  page?: number;
+  nonce: number;
+  /** All cited passages of this file in one answer (2+): the header steps through them. */
+  passages?: { chunkId?: string; page?: number }[];
+  index?: number;
+};
 
-type Loaded = { page: number | null; text: string; total: number | null; hl: [number, number] | null };
+type Loaded = {
+  page: number | null;
+  text: string;
+  total: number | null;
+  hl: [number, number] | null;
+  /** Markdown files: the original file, shown formatted (the indexed text has its line breaks folded). */
+  source?: string | null;
+  /** The cited chunk's text (Markdown view: its passages are marked instead of offsets). */
+  chunk?: string | null;
+};
 
 /** Content of Figma "Right Panel · File viewer": header + the document's text with the cited passage highlighted. */
 export function FileViewer({
@@ -34,6 +51,11 @@ export function FileViewer({
   const [data, setData] = useState<Loaded | null>(null);
   const [failed, setFailed] = useState(false);
   const ready = doc.status === "READY";
+  // Which cited passage is shown: starts at the clicked one; a new citation click (nonce) starts again from it.
+  const [step, setStep] = useState<{ nonce: number; at: number } | null>(null);
+  const passages = focus?.passages && focus.passages.length > 1 ? focus.passages : null;
+  const at = passages ? (step && step.nonce === focus?.nonce ? step.at : (focus?.index ?? 0)) : 0;
+  const current = passages ? { ...passages[at], nonce: focus?.nonce ?? 0 } : focus;
 
   // Load the cited chunk (its page and offsets), else the requested page.
   useEffect(() => {
@@ -43,14 +65,14 @@ export function FileViewer({
       let hl: [number, number] | null = null;
       let p = page;
       let chunkText: string | null = null;
-      if (focus?.chunkId) {
-        const c = await api.get<ChunkDto>(`/api/documents/${doc.id}/chunks/${focus.chunkId}`).catch(() => null);
+      if (current?.chunkId) {
+        const c = await api.get<ChunkDto>(`/api/documents/${doc.id}/chunks/${current.chunkId}`).catch(() => null);
         if (c) {
           p = c.page ?? 1;
           hl = [c.startChar, c.endChar];
           chunkText = c.text;
         }
-      } else if (focus?.page) p = focus.page;
+      } else if (current?.page) p = current.page;
       const q = doc.pages ? `?page=${p}` : "";
       const t = await api.get<DocumentTextDto>(`/api/documents/${doc.id}/text${q}`);
       if (!alive) return;
@@ -59,8 +81,19 @@ export function FileViewer({
         const i = t.text.indexOf(chunkText.slice(0, 80));
         hl = i >= 0 ? [i, i + chunkText.length] : null;
       }
+      // A Markdown file reads as formatted text: headings, lists, tables, bold. The demo keeps no original file; its
+      // stored text is the file as uploaded.
+      let source: string | null = null;
+      if (fileKind(doc) === "md") {
+        source = DEMO
+          ? t.text
+          : await apiFetch(`/api/documents/${doc.id}/file`)
+              .then((r) => r.text())
+              .catch(() => null);
+      }
+      if (!alive) return;
       setPage(p);
-      setData({ page: t.page, text: t.text, total: t.totalPages ?? doc.pages, hl });
+      setData({ page: t.page, text: t.text, total: t.totalPages ?? doc.pages, hl, source, chunk: chunkText });
       setFailed(false);
     };
     run().catch(() => alive && setFailed(true));
@@ -69,7 +102,7 @@ export function FileViewer({
     };
     // `page` changes through goTo(); a focus change re-reads the cited chunk.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [doc.id, ready, focus?.nonce]);
+  }, [doc.id, ready, focus?.nonce, at]);
 
   const goTo = async (p: number) => {
     const t = await api.get<DocumentTextDto>(`/api/documents/${doc.id}/text?page=${p}`).catch(() => null);
@@ -90,7 +123,31 @@ export function FileViewer({
           {meta && <span className="truncate text-[11.5px] text-muted-foreground">{meta}</span>}
         </div>
         <div className="flex items-center gap-1 self-start pt-px">
-          {total && total > 1 && data && (
+          {passages && (
+            <span className="mr-1 flex items-center gap-0.5 rounded-full border border-border pr-0.5 pl-2.5">
+              <span
+                aria-live="polite"
+                className="text-[12px] font-medium whitespace-nowrap text-muted-foreground tabular-nums"
+              >
+                {format(msgs.viewer.passage, { at: at + 1, count: passages.length })}
+              </span>
+              <ToolButton
+                label={msgs.viewer.previousPassage}
+                disabled={at <= 0}
+                onClick={() => setStep({ nonce: focus?.nonce ?? 0, at: at - 1 })}
+              >
+                <ChevronLeft size={16} />
+              </ToolButton>
+              <ToolButton
+                label={msgs.viewer.nextPassage}
+                disabled={at >= passages.length - 1}
+                onClick={() => setStep({ nonce: focus?.nonce ?? 0, at: at + 1 })}
+              >
+                <ChevronRight size={16} />
+              </ToolButton>
+            </span>
+          )}
+          {!passages && total && total > 1 && data && (
             <>
               <ToolButton label={msgs.page.previous} disabled={page <= 1} onClick={() => void goTo(page - 1)}>
                 <ChevronLeft size={16} />
@@ -124,18 +181,28 @@ export function FileViewer({
       </header>
 
       <div className="mx-[14px] mt-[22px] mb-4 min-h-0 flex-1 overflow-y-auto rounded-[18px] bg-foreground/[0.05] [scrollbar-width:thin]">
-        {data && !failed ? (
+        {data && !failed && data.source ? (
+          <motion.article
+            key={`${doc.id}-md`}
+            initial={{ opacity: 0, y: 10 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: DUR.base, ease: EASE, delay: 0.05 }}
+            className="mx-auto my-[22px] w-[min(500px,calc(100%-32px))] bg-white px-9 py-8 text-foreground shadow-soft dark:bg-white/10 [&_mark]:bg-brand-orange/25 [&_mark]:shadow-[inset_3px_0_0_var(--color-brand-orange-strong)] [zoom:0.86]"
+          >
+            <MarkedMarkdown text={data.source} chunk={data.chunk ?? null} nonce={(focus?.nonce ?? 0) * 100 + at} />
+          </motion.article>
+        ) : data && !failed ? (
           <motion.article
             key={`${doc.id}-${page}`}
             initial={{ opacity: 0, y: 10 }}
             animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.3, ease: EASE, delay: 0.05 }}
+            transition={{ duration: DUR.base, ease: EASE, delay: 0.05 }}
             className="mx-auto my-[22px] w-[min(500px,calc(100%-32px))] bg-white px-11 py-10 text-[12.5px] leading-5 whitespace-pre-wrap text-foreground-tertiary shadow-soft dark:bg-white/10"
           >
             {data.hl ? (
               <>
                 {data.text.slice(0, data.hl[0])}
-                <Highlight text={data.text.slice(data.hl[0], data.hl[1])} nonce={focus?.nonce ?? 0} />
+                <Highlight text={data.text.slice(data.hl[0], data.hl[1])} nonce={(focus?.nonce ?? 0) * 100 + at} />
                 {data.text.slice(data.hl[1])}
               </>
             ) : (
@@ -197,4 +264,34 @@ function Highlight({ text, nonce }: { text: string; nonce: number }) {
       {text}
     </motion.span>
   );
+}
+
+/**
+ * A Markdown file, formatted. The cited chunk cannot be placed by offsets here (they count the indexed text), so its
+ * plain runs of text are marked where they appear and the first one is scrolled into view.
+ */
+function MarkedMarkdown({ text, chunk, nonce }: { text: string; chunk: string | null; nonce: number }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const marks: Unsupported[] = chunk ? passages(chunk).map((t) => ({ text: t, title: "", kind: "marked" })) : [];
+  useEffect(() => {
+    if (!chunk) return;
+    const raf = requestAnimationFrame(() =>
+      ref.current?.querySelector("mark")?.scrollIntoView({ behavior: "smooth", block: "center" }),
+    );
+    return () => cancelAnimationFrame(raf);
+  }, [chunk, nonce]);
+  return (
+    <div ref={ref}>
+      <Markdown text={text} unsupported={marks} />
+    </div>
+  );
+}
+
+/** Plain runs of a chunk (Markdown symbols and line breaks split them), long enough to find in the file. */
+function passages(chunk: string): string[] {
+  const runs = chunk
+    .split(/[\n*_`|#>\[\]]+|(?<=[.!?។])\s+/)
+    .map((r) => r.replace(/^\s*(?:[-+]|\d+[.)])\s+/, "").trim())
+    .filter((r) => r.length >= 16);
+  return [...new Set(runs)].slice(0, 24);
 }

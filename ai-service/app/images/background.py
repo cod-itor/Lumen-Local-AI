@@ -9,11 +9,11 @@ import asyncio
 from pathlib import Path
 from typing import Any
 
+from app import features
 from app.config import get_settings
 from app.errors import ServiceError
 from app.models import manager
 
-_ALLOWED = {"isnet-general-use", "birefnet-general"}
 _session: Any = None
 _lock = asyncio.Semaphore(1)
 
@@ -24,8 +24,11 @@ def _remove(src: Path, dst: Path) -> dict[str, Any]:
     from rembg import new_session, remove
 
     name = get_settings().rembg_model
-    if name not in _ALLOWED:
+    if name not in features.REMBG_ALLOWED:
         raise ServiceError("FEATURE_UNAVAILABLE", f"Background model {name} is not allowed.", 503)
+    if _session is None and features.rembg_model_file(name) is None:
+        # rembg downloads a missing model inside new_session; a request must never do that (setup.sh does).
+        raise features.unavailable("bgRemoval")
     with manager.using("rembg"):
         if _session is None:
             _session = new_session(name)

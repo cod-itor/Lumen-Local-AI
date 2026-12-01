@@ -2,18 +2,21 @@
 
 import { motion } from "motion/react";
 import { useEffect, useState } from "react";
+import { ModelNotice } from "@/components/app/setup-notice";
 import { useMessages, useTranslate } from "@/i18n/provider";
 import { api, ApiError } from "@/lib/api";
+import { useChatModel } from "@/lib/chat-model";
 import { cn } from "@/lib/utils";
 import type { LearningPathDto, PageResponse } from "@/types/api";
 import { LearnPath } from "./learn-path";
+import { DUR, EASE } from "@/lib/motion";
 
-const EASE = [0.22, 1, 0.36, 1] as const;
 
 /** The Learn tab (FRONTEND.md §7.6): your paths, a new goal, and the open path. */
 export function LearnHome() {
   const m = useMessages().app.learn.live;
   const t = useTranslate();
+  const model = useChatModel();
   const [paths, setPaths] = useState<LearningPathDto[] | null>(null);
   const [openId, setOpenId] = useState<string | null>(null);
   const [goal, setGoal] = useState("");
@@ -48,7 +51,7 @@ export function LearnHome() {
 
   const create = async () => {
     const g = goal.trim();
-    if (g.length < 3 || creating) return;
+    if (g.length < 3 || creating || model.kind !== "ready") return;
     setCreating(true);
     setError(null);
     try {
@@ -106,7 +109,7 @@ export function LearnHome() {
           />
           <button
             type="submit"
-            disabled={goal.trim().length < 3 || creating}
+            disabled={goal.trim().length < 3 || creating || model.kind !== "ready"}
             className="bg-primary-fill rounded-[12px] px-4 py-[8px] text-[13.5px] font-medium transition-[filter] hover:brightness-110 disabled:opacity-40"
           >
             {creating ? m.creating : m.start}
@@ -151,13 +154,14 @@ export function LearnHome() {
       </aside>
 
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        <ModelNotice model={model} className="mx-auto mb-3 max-w-[560px]" />
         {current ? (
           <LearnPath key={current.id} initial={current} onChange={onChange} />
         ) : (
           <motion.div
             initial={{ opacity: 0, y: 8 }}
             animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.28, ease: EASE }}
+            transition={{ duration: DUR.base, ease: EASE }}
             className="mx-auto flex max-w-[460px] flex-1 flex-col items-center justify-center gap-2 px-4 text-center"
           >
             <h1 className="text-[22px] font-semibold text-foreground">{m.emptyTitle}</h1>

@@ -39,6 +39,8 @@ export function AskBeforeSearch() {
   };
 
   return (
+    <div className="flex flex-col gap-3">
+    <p className="text-[13.5px] leading-[20px] text-muted-foreground">{m.webDefault}</p>
     <div className="glass flex items-center gap-4 rounded-2xl p-4 sm:px-5">
       <span className="flex min-w-0 flex-1 flex-col">
         <span className="text-[15px] font-medium text-foreground">{m.askBeforeSearch}</span>
@@ -63,6 +65,7 @@ export function AskBeforeSearch() {
           )}
         />
       </button>
+    </div>
     </div>
   );
 }

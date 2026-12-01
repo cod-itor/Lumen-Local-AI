@@ -63,7 +63,7 @@ public class TurnRunner {
         try {
             prepareAndGenerate(turnId, h, w);
         } catch (AiServiceException e) {
-            failOpen(turnId, w, e.getCode(), e.getMessage(), e.isRetryable());
+            failOpen(turnId, w, e.getCode(), e.getMessage(), e.isRetryable(), e.getDetails());
         } catch (RuntimeException e) {
             log.error("turn {} failed", turnId, e);
             failOpen(turnId, w, "INTERNAL_ERROR", "Something went wrong. Please try again.", true);
@@ -95,7 +95,7 @@ public class TurnRunner {
         for (AiEvent ev : ai.prepare(req).takeUntilOther(h.cancel.asMono()).toIterable()) {
             JsonNode d = ev.data();
             switch (ev.name()) {
-                case "status" -> w.send("status", d);
+                case "status" -> w.send("status", StatusRelay.publicStatus(d, json));
                 case "sources" -> w.send("sources", publicSources(d));
                 case "tools" -> w.send("tools", d);
                 case "blocked" -> {
@@ -126,7 +126,8 @@ public class TurnRunner {
                 }
                 case "error" -> {
                     failOpen(turnId, w, d.path("code").asString("AI_ERROR"),
-                            d.path("message").asString("The AI service failed."), d.path("retryable").asBoolean(true));
+                            d.path("message").asString("The AI service failed."), d.path("retryable").asBoolean(true),
+                            AiServiceException.details(d));
                     return;
                 }
                 default -> log.debug("ignoring prepare event {}", ev.name());
@@ -142,6 +143,7 @@ public class TurnRunner {
                 .put("attempt", (int) t.getAttempt());
         req.set("user", ctx.user(t));
         req.set("provider", ctx.provider(p));
+        req.set("disabledRules", ctx.disabledRules(t));
         ObjectNode c = req.putObject("chat").put("id", chat.getId().toString()).put("tab", chat.getTab().name());
         var docs = c.putArray("documentIds");
         if (chat.getTab() == Tab.DOCS) chat.getDocumentIds().forEach(d -> docs.add(d.toString()));
@@ -160,6 +162,7 @@ public class TurnRunner {
                 .put("attempt", (int) t.getAttempt());
         req.set("user", ctx.user(t));
         req.set("provider", ctx.provider(p));
+        req.set("disabledRules", ctx.disabledRules(t));
         req.putNull("chat");
         req.putObject("input").put("content", "").put("webSearch", false).putNull("approvedQuery");
         req.putArray("history");
@@ -209,7 +212,7 @@ public class TurnRunner {
         grounding.putArray("sentences");
         MessageDto msg = store.applyMessage(t.getId(), PREP, ts, new TurnStore.MessageResult(
                 d.path("content").asString(""), d.path("originalContent").asString(null), d.path("translations"), ms,
-                guard, grounding, blocked ? json.createArrayNode() : d.path("suggestions"), null, null), context);
+                guard, grounding, blocked ? json.createArrayNode() : d.path("suggestions"), null, null, null), context);
         if (msg == null) {
             cancelIfOpen(t.getId(), w);
             return;
@@ -260,6 +263,7 @@ public class TurnRunner {
         ArrayNode msgs = (ArrayNode) prepared.path("messages").deepCopy();
         while (true) {
             ObjectNode g = json.createObjectNode().put("turnId", id.toString());
+            g.set("disabledRules", ctx.disabledRules(t));
             ObjectNode target = g.putObject("target").put("kind", p.getKind().name()).put("model", p.getModel());
             if (p.getBaseUrl() != null) target.put("baseUrl", p.getBaseUrl());
             g.set("messages", msgs);
@@ -285,7 +289,7 @@ public class TurnRunner {
                     case "error" -> {
                         failOpen(id, w, d.path("code").asString("PROVIDER_ERROR"),
                                 d.path("message").asString("The model failed to answer."),
-                                d.path("retryable").asBoolean(true));
+                                d.path("retryable").asBoolean(true), AiServiceException.details(d));
                         return;
                     }
                     default -> log.debug("ignoring generate event {}", ev.name());
@@ -340,11 +344,18 @@ public class TurnRunner {
     }
 
     private void failOpen(UUID id, SseWriter w, String code, String message, boolean retryable) {
+        failOpen(id, w, code, message, retryable, null);
+    }
+
+    /** `details` (`{feature, reason}` of a refusal, nothing else) goes to the client's `error` event; null = none. */
+    private void failOpen(UUID id, SseWriter w, String code, String message, boolean retryable, Object details) {
         if (store.fail(id, code, TurnStatus.PREPARING, TurnStatus.AWAITING_APPROVAL, TurnStatus.READY,
                 TurnStatus.GENERATING, TurnStatus.FINALIZING)) {
             outcomes.onTerminal(id);
         }
-        w.finish("error", error(code, message, retryable));
+        Map<String, Object> e = new LinkedHashMap<>(error(code, message, retryable));
+        if (details != null) e.put("details", details);
+        w.finish("error", e);
     }
 
     private static Map<String, Object> error(String code, String message, boolean retryable) {

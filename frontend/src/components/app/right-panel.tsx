@@ -1,6 +1,6 @@
 "use client";
 
-import { AnimatePresence, motion } from "motion/react";
+import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import { useMessages } from "@/i18n/provider";
@@ -8,12 +8,12 @@ import { format } from "@/i18n/messages";
 import { cn } from "@/lib/utils";
 import { ResizeHandle, useResizableWidth } from "./resize-handle";
 import { useShell } from "./shell-context";
+import { DUR, EASE } from "@/lib/motion";
 
 /** Panels may take up to ~55% of the window (never more than 900px). */
 const panelMax = () =>
   typeof window === "undefined" ? 900 : Math.min(900, Math.round(window.innerWidth * 0.55));
 
-const EASE = [0.22, 1, 0.36, 1] as const;
 
 /**
  * Glass panel on the right of the app (Figma: "Right Panel · Sources",
@@ -32,7 +32,13 @@ export function ShellRightPanel({
   label,
   panelId,
   onClose,
+  closeOnEscape = true,
+  fit = false,
 }: {
+  /** Height follows the content (top-aligned, at most 60% of the window) instead of filling the column. */
+  fit?: boolean;
+  /** false: Escape does not close it (a panel that stays open while the person works, e.g. the chat's sources). */
+  closeOnEscape?: boolean;
   open: boolean;
   /** Default width in px (user can drag the left edge to resize; it's remembered). */
   width: number;
@@ -48,6 +54,8 @@ export function ShellRightPanel({
   const { rightPanelHost, isDesktop } = useShell();
   const resizeTemplate = useMessages().app.rightPanel.resize;
   const closedInitialMobile = useRef(false);
+  // Reduce motion: the panel opens and closes at once (MotionConfig only stops transforms; this is a width change).
+  const reduce = useReducedMotion();
   const rs = useResizableWidth({
     storageKey: `lumen:panel-width:${panelId ?? label}`,
     defaultWidth: width,
@@ -65,11 +73,11 @@ export function ShellRightPanel({
   }, [isDesktop]);
 
   useEffect(() => {
-    if (!open || !onClose) return;
+    if (!open || !onClose || !closeOnEscape) return;
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [open, onClose]);
+  }, [open, onClose, closeOnEscape]);
 
   if (!isDesktop) {
     if (typeof document === "undefined") return null;
@@ -84,7 +92,7 @@ export function ShellRightPanel({
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
-              transition={{ duration: 0.2 }}
+              transition={{ duration: DUR.base }}
               className="fixed inset-0 z-40 bg-black/45"
             />
             <motion.aside
@@ -95,9 +103,10 @@ export function ShellRightPanel({
               initial={{ y: "100%" }}
               animate={{ y: 0 }}
               exit={{ y: "100%" }}
-              transition={{ duration: 0.32, ease: EASE }}
+              transition={{ duration: DUR.slow, ease: EASE }}
               className={cn(
-                "glass fixed inset-x-2 bottom-2 z-50 flex max-h-[85dvh] flex-col overflow-hidden rounded-[28px] bg-background/85",
+                // Near-solid: a sheet of text over the chat must not let the text behind show through (phones drop the blur).
+                "glass fixed inset-x-2 bottom-2 z-50 flex max-h-[85dvh] flex-col overflow-hidden rounded-[28px] bg-background!",
                 className,
               )}
             >
@@ -120,8 +129,8 @@ export function ShellRightPanel({
           initial={{ width: 0, opacity: 0 }}
           animate={{ width: rs.width + 12, opacity: 1 }}
           exit={{ width: 0, opacity: 0 }}
-          transition={rs.dragging ? { duration: 0 } : { duration: 0.32, ease: EASE }}
-          className="relative flex h-full shrink-0 justify-end overflow-hidden"
+          transition={rs.dragging || reduce ? { duration: 0 } : { duration: DUR.slow, ease: EASE }}
+          className={cn("relative flex h-full shrink-0 justify-end overflow-hidden", fit && "items-start")}
         >
           <ResizeHandle side="left" label={format(resizeTemplate, { panel: label.toLowerCase() })} className="left-0" {...rs} />
           <motion.aside
@@ -129,9 +138,9 @@ export function ShellRightPanel({
             initial={{ x: 24 }}
             animate={{ x: 0 }}
             exit={{ x: 24 }}
-            transition={{ duration: 0.32, ease: EASE }}
+            transition={{ duration: DUR.slow, ease: EASE }}
             style={{ width: rs.width }}
-            className={cn("glass flex h-full flex-col rounded-[28px]", className)}
+            className={cn("glass flex flex-col rounded-[28px]", fit ? "max-h-[60dvh] overflow-hidden" : "h-full", className)}
           >
             {children}
           </motion.aside>

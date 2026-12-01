@@ -22,8 +22,6 @@ export const evals: EvalsMessages = {
   loading: "កំពុងផ្ទុក…",
   loadFailed: "មិនអាចផ្ទុកតេស្តម៉ូដែលបានទេ។",
   retry: "ព្យាយាមម្តងទៀត",
-  noModels: "សូមបន្ថែមម៉ូដែលជាមុនសិននៅក្នុង ការកំណត់ → ម៉ូដែល។",
-  addModel: "បើកម៉ូដែលរបស់អ្នក",
   history: "តេស្តមុនៗ",
   noHistory: "មិនទាន់មានតេស្តនៅឡើយ។",
   compare: "ប្រៀបធៀប",

@@ -259,9 +259,16 @@ MONTHS = [
     "november",
     "december",
 ]
-_MON = "|".join(MONTHS)
+# Full names first, then the short forms ("25 dec 2026", "Sept. 3, 2026").
+_MON = "|".join(MONTHS) + r"|(?:jan|feb|mar|apr|jun|jul|aug|sept?|oct|nov|dec)\.?"
 _D_MONTH_Y = re.compile(rf"\b(\d{{1,2}})\s+({_MON})\s+(\d{{4}})\b", _W)
 _MONTH_D_Y = re.compile(rf"\b({_MON})\s+(\d{{1,2}}),?\s+(\d{{4}})\b", _W)
+
+
+def _month(name: str) -> int:
+    return [m[:3] for m in MONTHS].index(name.lower()[:3]) + 1
+
+
 _ISO = re.compile(r"\b(\d{4})-(\d{1,2})-(\d{1,2})\b")
 _DMY = re.compile(r"\b(\d{1,2})/(\d{1,2})/(\d{4})\b")
 _UNTIL = re.compile(r"\bhow many days (until|till|to|before|from now (until|to))\b", _W)
@@ -282,9 +289,9 @@ def find_dates(text: str) -> list[date]:
             pass
 
     for m in _D_MONTH_Y.finditer(text):
-        add(m.start(), int(m.group(3)), MONTHS.index(m.group(2).lower()) + 1, int(m.group(1)))
+        add(m.start(), int(m.group(3)), _month(m.group(2)), int(m.group(1)))
     for m in _MONTH_D_Y.finditer(text):
-        add(m.start(), int(m.group(3)), MONTHS.index(m.group(1).lower()) + 1, int(m.group(2)))
+        add(m.start(), int(m.group(3)), _month(m.group(1)), int(m.group(2)))
     for m in _ISO.finditer(text):
         add(m.start(), int(m.group(1)), int(m.group(2)), int(m.group(3)))
     for m in _DMY.finditer(text):  # day-first

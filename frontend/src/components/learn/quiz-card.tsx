@@ -7,8 +7,8 @@ import { format } from "@/i18n/messages";
 import { useMessages } from "@/i18n/provider";
 import { cn } from "@/lib/utils";
 import type { QuizQuestion } from "@/types/learn";
+import { DUR, EASE } from "@/lib/motion";
 
-const EASE = [0.22, 1, 0.36, 1] as const;
 
 /** Figma "Quiz Card": question, options with correct/incorrect feedback, next action. */
 export function QuizCard({
@@ -36,7 +36,7 @@ export function QuizCard({
   return (
     <motion.section
       layout
-      transition={{ layout: { duration: 0.28, ease: EASE } }}
+      transition={{ layout: { duration: DUR.base, ease: EASE } }}
       aria-label={m.quiz}
       className="glass flex w-full flex-col gap-[10px] overflow-hidden rounded-[20px] p-[18px]"
     >
@@ -56,7 +56,7 @@ export function QuizCard({
           initial={{ opacity: 0, x: 16 }}
           animate={{ opacity: 1, x: 0 }}
           exit={{ opacity: 0, x: -16 }}
-          transition={{ duration: 0.24, ease: EASE }}
+          transition={{ duration: DUR.base, ease: EASE }}
           className="flex flex-col gap-[10px]"
         >
           <p className="text-[15px] leading-[normal] font-semibold text-foreground">{question.prompt}</p>
@@ -77,7 +77,7 @@ export function QuizCard({
                   onClick={() => onSelect(opt.id)}
                   whileTap={answered ? undefined : { scale: 0.985 }}
                   animate={showWrong ? { x: [0, -5, 5, -3, 3, 0] } : { x: 0 }}
-                  transition={{ duration: 0.3, ease: EASE }}
+                  transition={{ duration: DUR.base, ease: EASE }}
                   className={cn(
                     "flex w-full items-center gap-[10px] rounded-[14px] border px-[14px] py-[10px] text-left transition-[background-color,border-color,opacity] duration-200",
                     showCorrect
@@ -98,7 +98,7 @@ export function QuizCard({
                         initial={{ scale: 0.4, opacity: 0 }}
                         animate={{ scale: 1, opacity: 1 }}
                         exit={{ scale: 0.4, opacity: 0 }}
-                        transition={{ duration: 0.24, ease: EASE, delay: showCorrect && wrong ? 0.08 : 0 }}
+                        transition={{ duration: DUR.base, ease: EASE, delay: showCorrect && wrong ? 0.08 : 0 }}
                         className={cn(
                           "flex shrink-0",
                           showCorrect ? "text-success-foreground" : "text-danger",
@@ -124,7 +124,7 @@ export function QuizCard({
                 initial={{ opacity: 0, y: 6 }}
                 animate={{ opacity: 1, y: 0 }}
                 exit={{ opacity: 0 }}
-                transition={{ duration: 0.24, ease: EASE }}
+                transition={{ duration: DUR.base, ease: EASE }}
                 className="flex flex-col items-start gap-[10px]"
               >
                 {(wrong || question.explanation) && (

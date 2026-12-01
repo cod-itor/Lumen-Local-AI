@@ -17,6 +17,8 @@ type Session = {
   loading: boolean;
   error: ApiError | null;
   reloadChats: () => Promise<void>;
+  /** GET /api/providers again (the built-in model's row changes when host chat turns on or off). */
+  reloadProviders: () => Promise<void>;
   /** Insert or move a chat to the top (after a message was sent or it was renamed). */
   touchChat: (chat: ChatDto) => void;
   removeChat: (id: string) => void;
@@ -45,6 +47,11 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const reloadChats = useCallback(async () => {
     const page = await api.get<PageResponse<ChatDto>>("/api/chats?tab=CHAT&size=50");
     setChats(page.items);
+  }, []);
+
+  const reloadProviders = useCallback(async () => {
+    const p = await api.get<ProviderDto[]>("/api/providers").catch(() => null);
+    if (p) setProviders(p);
   }, []);
 
   useEffect(() => {
@@ -78,6 +85,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       loading,
       error,
       reloadChats,
+      reloadProviders,
       touchChat: (chat) => setChats((list) => [chat, ...list.filter((c) => c.id !== chat.id)]),
       removeChat: (id) => setChats((list) => list.filter((c) => c.id !== id)),
       updateChat: async (id, patch) => {
@@ -123,7 +131,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         window.location.href = "/login";
       },
     }),
-    [me, chats, providers, projects, loading, error, reloadChats],
+    [me, chats, providers, projects, loading, error, reloadChats, reloadProviders],
   );
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

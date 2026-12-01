@@ -31,4 +31,11 @@ public interface DocumentRepository extends JpaRepository<Document, UUID> {
             UPDATE documents SET status = 'FAILED', error = :error, updated_at = now()
              WHERE id = :id AND status IN ('UPLOADED', 'PARSING', 'EMBEDDING')""", nativeQuery = true)
     int failIfOpen(UUID id, String error);
+
+    /** A FAILED document back to UPLOADED for a new ingest; 0 when it is not FAILED any more (or not the user's). */
+    @Modifying
+    @Query(value = """
+            UPDATE documents SET status = 'UPLOADED', error = NULL, updated_at = now()
+             WHERE id = :id AND user_id = :userId AND status = 'FAILED'""", nativeQuery = true)
+    int reopenFailed(UUID id, UUID userId);
 }

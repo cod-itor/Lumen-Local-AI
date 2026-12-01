@@ -6,6 +6,7 @@ import { useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { Composer } from "@/components/app/composer";
 import { ShellRightPanel } from "@/components/app/right-panel";
+import { ModelNotice, setupErrorOf, setupErrorText, useFeatureText } from "@/components/app/setup-notice";
 import { Icon } from "@/components/icon";
 import {
   DropdownMenu,
@@ -18,8 +19,10 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { format } from "@/i18n/messages";
 import { useMessages } from "@/i18n/provider";
-import { api, ApiError } from "@/lib/api";
+import { api, ApiError, jobRefusal, retryableRefusal } from "@/lib/api";
+import { useChatModel } from "@/lib/chat-model";
 import { followJob, useImages } from "@/lib/images";
+import { useOptionalStatus } from "@/lib/status";
 import { cn } from "@/lib/utils";
 import { useLearnTask } from "@/components/learn/live/use-task";
 import type {
@@ -30,7 +33,8 @@ import type {
   ImageSessionDto,
   PageResponse,
 } from "@/types/api";
-import { EASE, riseItem } from "../motion";
+import { riseItem } from "../motion";
+import { DUR, EASE } from "@/lib/motion";
 
 const RATIOS: AspectRatio[] = ["SQUARE", "PORTRAIT", "LANDSCAPE", "WIDE"];
 
@@ -69,6 +73,10 @@ function Studio({ initialSession, onCreated }: { initialSession: string | null; 
   const m = msgs.app.image.live;
   const store = useImages();
   const task = useLearnTask();
+  const model = useChatModel();
+  const status = useOptionalStatus();
+  const imagesOff = useFeatureText("images");
+  const bgOff = useFeatureText("bgRemoval");
   const [sessionId, setSessionId] = useState(initialSession);
   const [images, setImages] = useState<ImageDto[]>([]);
   const [flow, setFlow] = useState<Flow>(null);
@@ -96,12 +104,14 @@ function Studio({ initialSession, onCreated }: { initialSession: string | null; 
   const setStep = (step: Step) => setFlow((f) => (f ? { ...f, step } : f));
 
   const taskError = useCallback(
-    (code: string, message: string, retry: () => void): Step => {
+    (code: string, message: string, retry: () => void, feature?: string, reason?: string): Step => {
       if (code === "GUARD_BLOCKED") return { kind: "error", text: message || m.blocked, retry: null };
       if (code === "NO_MODEL") return { kind: "error", text: m.noModel, retry: null };
+      const setup = setupErrorText(msgs.app.setup, code, feature, reason, status);
+      if (setup) return { kind: "error", text: setup, retry: retryableRefusal(code, reason) ? retry : null };
       return { kind: "error", text: format(m.failed, { reason: message }), retry };
     },
-    [m],
+    [m, msgs.app.setup, status],
   );
 
   const ensureSession = async (request: string): Promise<string> => {
@@ -122,7 +132,7 @@ function Studio({ initialSession, onCreated }: { initialSession: string | null; 
       taskInput: { request, answers },
     });
     if (!out) return setStep(taskError("NO_MODEL", "", () => undefined));
-    if (!out.ok) return setStep(taskError(out.code, out.message, () => void writePrompt(sid, request, answers)));
+    if (!out.ok) return setStep(taskError(out.code, out.message, () => void writePrompt(sid, request, answers), out.feature, out.reason));
     setStep({ kind: "approval", result: out.result.data as ImagePromptResult });
   };
 
@@ -134,7 +144,7 @@ function Studio({ initialSession, onCreated }: { initialSession: string | null; 
       taskInput: { request },
     });
     if (!out) return setStep(taskError("NO_MODEL", "", () => undefined));
-    if (!out.ok) return setStep(taskError(out.code, out.message, () => void clarify(sid, request)));
+    if (!out.ok) return setStep(taskError(out.code, out.message, () => void clarify(sid, request), out.feature, out.reason));
     const questions = (out.result.data as ImageClarifyResult).questions ?? [];
     if (questions.length === 0) return void writePrompt(sid, request, {});
     setStep({ kind: "clarify", questions });
@@ -142,7 +152,7 @@ function Studio({ initialSession, onCreated }: { initialSession: string | null; 
 
   const submit = async (text: string) => {
     const request = text.trim().slice(0, 500);
-    if (!request || busy) return;
+    if (!request || busy || model.kind !== "ready") return; // the model notice above the composer says why
     setFlow({ request, answers: {}, step: { kind: "thinking" } });
     try {
       const sid = await ensureSession(request);
@@ -165,17 +175,17 @@ function Studio({ initialSession, onCreated }: { initialSession: string | null; 
         const created = (job.result as { images?: ImageDto[] } | null)?.images ?? [];
         if (label === "bg" && created[0]) setSelectedId(created[0].id);
       } else {
-        setStep({ kind: "error", text: format(m.failed, { reason: job?.error ?? "" }), retry: null });
+        // A refusal (e.g. the image model stopped) gets our own EN/KM text; anything else keeps the job's reason.
+        const r = jobRefusal(job?.result);
+        if (r?.code === "FEATURE_UNAVAILABLE") void status?.refresh();
+        const text = r ? setupErrorText(msgs.app.setup, r.code, r.feature, r.reason, status) : null;
+        setStep({ kind: "error", text: text ?? format(m.failed, { reason: job?.error ?? "" }), retry: null });
       }
     } catch (e) {
       const text =
-        e instanceof ApiError && e.code === "FEATURE_UNAVAILABLE"
-          ? label === "bg"
-            ? m.bgUnavailable
-            : m.needsHost
-          : e instanceof ApiError
-            ? e.message
-            : String(e);
+        setupErrorOf(msgs.app.setup, e, status) ??
+        (e instanceof ApiError && e.code === "FEATURE_UNAVAILABLE" ? (label === "bg" ? bgOff : imagesOff) : null) ??
+        (e instanceof ApiError ? e.message : String(e));
       setStep({ kind: "error", text, retry: null });
     }
   };
@@ -250,12 +260,14 @@ function Studio({ initialSession, onCreated }: { initialSession: string | null; 
         </div>
 
         <div className="mx-auto w-full max-w-[calc(var(--chat-width)+20px)] shrink-0">
+          <ModelNotice model={model} className="mb-3" />
           <Composer
             placeholder={msgs.app.image.placeholder}
-            showSearch={false}
-            attachIcon="img-imgplus"
-            attachLabel={msgs.app.image.addReference}
+            searchWeb={false}
+            attach={false}
             busy={busy}
+            canSend={model.kind === "ready"}
+            waiting={model.kind === "loading"}
             leading={
               <>
                 <RatioChip value={ratio} onChange={setRatio} />
@@ -275,7 +287,7 @@ function Studio({ initialSession, onCreated }: { initialSession: string | null; 
             onSubmit={(t) => void submit(t)}
           />
           <p className="pt-[3px] text-center text-[11.5px] text-subtle">
-            {store.features && !canGenerate ? m.needsHost : msgs.app.image.disclaimer}
+            {imagesOff ?? msgs.app.image.disclaimer}
           </p>
         </div>
       </div>
@@ -344,7 +356,7 @@ function Tile({ image, selected, onSelect }: { image: ImageDto; selected: boolea
       type="button"
       whileHover={{ scale: 1.03 }}
       whileTap={{ scale: 0.98 }}
-      transition={{ duration: 0.2, ease: EASE }}
+      transition={{ duration: DUR.base, ease: EASE }}
       onClick={onSelect}
       aria-pressed={selected}
       aria-label={image.prompt}
@@ -495,6 +507,7 @@ function Approval({
   const msgs = useMessages();
   const m = msgs.app.image.approval;
   const live = msgs.app.image.live;
+  const imagesOff = useFeatureText("images");
   const [prompt, setPrompt] = useState(result.prompt);
   const [editing, setEditing] = useState(false);
   const original = result.originalPromptEnglish || result.originalPrompt || request;
@@ -516,7 +529,7 @@ function Approval({
       ) : (
         <p className="text-[14.5px] leading-[22px] text-foreground-tertiary">{prompt}</p>
       )}
-      {!canGenerate && <p className="text-[12.5px] leading-[18px] text-muted-foreground">{live.needsHost}</p>}
+      {!canGenerate && imagesOff && <p className="text-[12.5px] leading-[18px] text-muted-foreground">{imagesOff}</p>}
       <div className="flex flex-wrap items-start gap-2">
         <motion.button
           type="button"
@@ -575,9 +588,10 @@ function Working({ step }: { step: Extract<Step, { kind: "working" }> }) {
         <span className="text-[13.5px] font-medium text-foreground">{text}</span>
         <div className="relative h-1 w-40 overflow-hidden rounded-full bg-accent">
           <motion.div
-            animate={{ width: `${Math.max(4, step.progress * 100)}%` }}
-            transition={{ duration: 0.4, ease: EASE }}
-            className="absolute inset-y-0 left-0 rounded-full bg-brand-orange-strong"
+            initial={false}
+            animate={{ scaleX: Math.max(0.04, step.progress) }}
+            transition={{ duration: DUR.slow, ease: EASE }}
+            className="absolute inset-0 origin-left rounded-full bg-brand-orange-strong"
           />
         </div>
       </div>
@@ -671,7 +685,7 @@ function SelectedPanel({
           initial={{ opacity: 0, scale: 0.98 }}
           animate={{ opacity: 1, scale: 1 }}
           exit={{ opacity: 0, scale: 0.98 }}
-          transition={{ duration: 0.18, ease: EASE }}
+          transition={{ duration: DUR.fast, ease: EASE }}
           className="flex flex-col gap-[14px]"
         >
           <Image

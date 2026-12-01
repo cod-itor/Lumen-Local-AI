@@ -9,7 +9,7 @@ from app.errors import ServiceError
 
 @pytest.fixture
 def on(monkeypatch):
-    monkeypatch.setattr(images, "features", lambda s: {"images": True, "bgRemoval": True})
+    monkeypatch.setattr(images.features, "images_off", lambda s: None)
 
 
 def body(**kw):
@@ -45,7 +45,8 @@ def test_invalid_job(on, bad):
 
 
 def test_feature_off(monkeypatch):
-    monkeypatch.setattr(images, "features", lambda s: {"images": False, "bgRemoval": True})
+    monkeypatch.setattr(images.features, "images_off", lambda s: "FLUX model missing")
     with pytest.raises(ServiceError) as e:
         images._job(body())
     assert e.value.code == "FEATURE_UNAVAILABLE"
+    assert e.value.message == images.features.MESSAGES["images"]

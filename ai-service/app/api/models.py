@@ -8,8 +8,7 @@ from fastapi import APIRouter, Depends
 from pydantic import BaseModel, ConfigDict, Field
 from pydantic.alias_generators import to_camel
 
-from app import state
-from app.api.system import _installed, features, ollama_models
+from app import features, state
 from app.auth import require_internal_token
 from app.config import get_settings
 from app.harness.profiles import resolve_profile
@@ -29,8 +28,7 @@ class ProfileRequest(BaseModel):
 async def catalog() -> dict:
     s = get_settings()
     m = state.rules().models
-    tags = await ollama_models(s) or []
-    available = features(s)["hostChat"] and _installed(tags, s.ollama_chat_model)
+    available = (await features.get()).flags["hostChat"]  # switched on, Ollama answering and the model installed
     return {
         "host": {"available": available, "models": [s.ollama_chat_model] if available else []},
         "browser": {"models": m.get("browserCatalog") or []},

@@ -5,11 +5,13 @@ import { ArrowLeft, Check, ChevronDown, Loader2, Pause, Play, ShieldCheck, Squar
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Logo } from "@/components/landing/top-nav";
 import { ThemeToggle } from "@/components/theme-toggle";
+import { ModelNotice, setupErrorOf } from "@/components/app/setup-notice";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { format } from "@/i18n/messages";
 import { useMessages } from "@/i18n/provider";
-import { api } from "@/lib/api";
+import { api, ApiError } from "@/lib/api";
 import { cancelRun, pauseRun, resumeRun, startRun, useEvalRunner } from "@/lib/evals";
+import { SETUP_LABELS, useOptionalStatus } from "@/lib/status";
 import { cn } from "@/lib/utils";
 import type {
   EvalCategory,
@@ -39,6 +41,7 @@ const pct = (x: number) => `${Math.round(x * 100)}%`;
 export function ModelTest() {
   const m = useMessages();
   const s = m.evals;
+  const status = useOptionalStatus();
   const runner = useEvalRunner();
   const [providers, setProviders] = useState<ProviderDto[] | null>(null);
   const [suite, setSuite] = useState<EvalSuiteDto | null>(null);
@@ -117,7 +120,18 @@ export function ModelTest() {
       setOpenId(run.id);
       await loadRuns();
     } catch (e) {
-      setNotice(e instanceof Error ? e.message : String(e));
+      // Model Test is refused whole while Documents is not installed: its suite has document questions. When it is
+      // installed but Ollama is not running, the shared "run ./start.sh" text is shown instead.
+      const needsDocs =
+        e instanceof ApiError &&
+        e.code === "FEATURE_UNAVAILABLE" &&
+        e.details?.feature === "documents" &&
+        e.details?.reason !== "notRunning";
+      setNotice(
+        needsDocs
+          ? format(m.app.setup.modelTestDocuments, { tick: SETUP_LABELS.documents })
+          : (setupErrorOf(m.app.setup, e, status) ?? (e instanceof Error ? e.message : String(e))),
+      );
     } finally {
       setBusy(false);
     }
@@ -180,12 +194,7 @@ export function ModelTest() {
             <Loader2 className="size-4 animate-spin" /> {s.loading}
           </p>
         ) : providers.length === 0 ? (
-          <div className="glass flex flex-col items-start gap-3 rounded-3xl p-6">
-            <p className="text-[14px] text-muted-foreground">{s.noModels}</p>
-            <Link href="/settings/models" className={cn(buttonVariants({ size: "sm" }), "rounded-full")}>
-              {s.addModel}
-            </Link>
-          </div>
+          <ModelNotice model={{ kind: "none" }} className="rounded-3xl p-6" />
         ) : (
           <>
             {/* Start / progress */}
@@ -340,7 +349,7 @@ function RunProgress(props: {
         </div>
       </div>
       <div className="h-2 overflow-hidden rounded-full bg-foreground/8" role="progressbar" aria-valuenow={Math.round(ratio * 100)}>
-        <div className="h-full rounded-full bg-foreground/70 transition-[width] duration-500" style={{ width: pct(ratio) }} />
+        <div className="h-full origin-left rounded-full bg-foreground/70 transition-transform duration-300 ease-out" style={{ transform: `scaleX(${Math.min(1, Math.max(0, ratio))})` }} />
       </div>
     </div>
   );

@@ -2,7 +2,7 @@
 
 import { AnimatePresence, motion } from "motion/react";
 import type { ReactNode } from "react";
-import { EASE } from "@/components/landing/motion";
+import { DUR, EASE } from "@/lib/motion";
 
 /** Cross-fades between the form card and its success card. */
 export function StepSwap({ stepKey, children }: { stepKey: string; children: ReactNode }) {
@@ -13,7 +13,7 @@ export function StepSwap({ stepKey, children }: { stepKey: string; children: Rea
         initial={{ opacity: 0 }}
         animate={{ opacity: 1 }}
         exit={{ opacity: 0 }}
-        transition={{ duration: 0.18, ease: EASE }}
+        transition={{ duration: DUR.fast, ease: EASE }}
       >
         {children}
       </motion.div>

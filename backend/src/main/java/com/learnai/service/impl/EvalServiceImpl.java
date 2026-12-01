@@ -1,5 +1,6 @@
 package com.learnai.service.impl;
 
+import com.learnai.client.AiFeatures;
 import com.learnai.client.AiServiceClient;
 import com.learnai.dto.request.CreateEvalRunRequest;
 import com.learnai.dto.response.EvalDtos.EvalRunDetailDto;
@@ -18,8 +19,8 @@ import com.learnai.harness.TurnStore;
 import com.learnai.repository.EvalResultRepository;
 import com.learnai.repository.EvalRunRepository;
 import com.learnai.repository.HarnessTurnRepository;
-import com.learnai.repository.ModelProviderRepository;
 import com.learnai.service.EvalService;
+import com.learnai.service.ProviderService;
 import com.learnai.service.eval.EvalMapper;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.PageRequest;
@@ -43,9 +44,13 @@ import java.util.UUID;
 @RequiredArgsConstructor
 public class EvalServiceImpl implements EvalService {
 
+    /** Put before the Documents refusal (not installed / not running). */
+    static final String MODEL_TEST_NEEDS_DOCUMENTS = "Model Test needs Documents for its document questions. ";
+
     private final EvalRunRepository runs;
     private final EvalResultRepository results;
-    private final ModelProviderRepository providers;
+    private final ProviderService providerService;
+    private final AiFeatures features;
     private final HarnessTurnRepository turns;
     private final TurnStore store;
     private final TurnOutcomeService outcomes;
@@ -70,8 +75,9 @@ public class EvalServiceImpl implements EvalService {
     @Override
     @Transactional
     public EvalRunDto create(UUID userId, CreateEvalRunRequest r) {
-        ModelProvider p = providers.findByIdAndUserId(r.providerId(), userId)
-                .orElseThrow(() -> ApiException.notFound("provider"));
+        ModelProvider p = providerService.forTurn(userId, r.providerId());
+        // Both modes of the core suite ask document questions (fixtures embedded with the embedding model).
+        features.require(AiFeatures.Feature.DOCUMENTS, MODEL_TEST_NEEDS_DOCUMENTS);
         JsonNode suite;
         try {
             suite = ai.suite(r.suite());

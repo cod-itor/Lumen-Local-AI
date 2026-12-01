@@ -63,16 +63,23 @@ def _vad_session() -> Any:
 
 
 def en_model_dir() -> Any:
-    s = get_settings()
-    return s.models_dir / f"faster-whisper-{s.whisper_en_model}"
+    from app.features import whisper_en_dir
+
+    return whisper_en_dir(get_settings())
 
 
 def available() -> bool:
-    return (en_model_dir() / "model.bin").is_file()
+    """English voice on: switched on, library installed, model folder complete (the `voice` flag)."""
+    from app.features import voice_off
+
+    return voice_off(get_settings()) is None
 
 
 def khmer_available() -> bool:
-    return (get_settings().whisper_km_model_dir / "model.bin").is_file()
+    """English voice on and the Khmer model folder complete (the `voiceKhmer` flag)."""
+    from app.features import voice_khmer_off
+
+    return voice_khmer_off(get_settings()) is None
 
 
 _models: dict[str, Any] = {}

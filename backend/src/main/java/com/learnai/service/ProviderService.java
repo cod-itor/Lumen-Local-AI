@@ -29,5 +29,11 @@ public interface ProviderService {
     /** The provider with a profile resolved against the current rules (BACKEND.md §9.5). */
     ModelProvider loadFresh(UUID userId, UUID providerId);
 
+    /**
+     * The provider a new turn may use: 404 when it is not the user's; a HOST row while host chat is off → 503
+     * FEATURE_UNAVAILABLE (nothing is saved yet); a HOST row follows the host model the AI service serves now.
+     */
+    ModelProvider forTurn(UUID userId, UUID providerId);
+
     ProviderDto toDto(ModelProvider p);
 }

@@ -339,8 +339,8 @@ def test_stream_reasoning_filter_is_linear_and_hides_reasoning():
     from app.harness.reasoning import StreamReasoningFilter
 
     f = StreamReasoningFilter()
-    out = "".join(f.feed(c) for c in ["Hi <thi", "nk>secret</th", "ink> there <b", "> x <think>rest"]) + f.finish()
-    assert out == "Hi  there <b> x "
+    out = "".join(f.feed(c) for c in ["Hi\n<thi", "nk>secret</th", "ink> there <b", "> x\n<think>rest"]) + f.finish()
+    assert out == "Hi\n there <b> x\n"  # word-style openers count at a line start (reasoning.py rule 1)
     f, t = StreamReasoningFilter(), time.monotonic()
     n = sum(len(f.feed("abcd")) for _ in range(10000)) + len(f.finish())
     assert n == 40000 and time.monotonic() - t < 0.5

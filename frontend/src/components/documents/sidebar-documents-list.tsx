@@ -3,14 +3,12 @@
 import { motion } from "motion/react";
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
-import { Suspense } from "react";
+import { Suspense, useState } from "react";
 import { SidebarNavItem, SidebarSection } from "@/components/app/sidebar";
-import { Icon } from "@/components/icon";
 import { useMessages } from "@/i18n/provider";
-import { toMaterial, useDocuments } from "@/lib/documents";
+import { chatFor, docsChatTitle, useDocuments } from "@/lib/documents";
 import { cn } from "@/lib/utils";
-import type { Material } from "@/types/documents";
-import { FileBadge, useMaterialMeta } from "./file-badge";
+import { NewDocsChatDialog } from "./new-docs-chat";
 
 const SPRING = { type: "spring", stiffness: 500, damping: 40 } as const;
 
@@ -25,51 +23,30 @@ export function DocumentsSidebarList() {
 
 function List() {
   const pathname = usePathname();
-  const chatParam = useSearchParams().get("chat");
+  const params = useSearchParams();
+  const chatParam = params.get("chat");
+  const draft = params.get("files") !== null;
   const currentId = pathname.startsWith("/documents/") ? pathname.split("/")[2] : null;
-  const m = useMessages().app.sidebar;
+  const msgs = useMessages();
+  const m = msgs.app.sidebar;
   const docs = useDocuments();
-  const materials = docs.documents.map((d) => toMaterial(d, docs.progress[d.id]));
-  const activeChat = chatParam ?? (currentId ? docs.chats.find((c) => c.documentIds.includes(currentId))?.id : null);
+  const [picking, setPicking] = useState(false);
+  const activeChat = chatParam ?? (currentId && !draft ? chatFor(docs.chats, currentId)?.id : null);
 
   return (
     <>
-      <SidebarNavItem icon="nav-plus" label={m.newDocumentChat} onClick={docs.pick} />
+      {/* Owner: "the new chat should be on the sidebar" — a chat with the files you tick (same as the Chat tab). */}
+      <SidebarNavItem icon="nav-plus" label={msgs.app.documents.newChat.button} onClick={() => setPicking(true)} />
+      <NewDocsChatDialog open={picking} onOpenChange={setPicking} />
+      <SidebarNavItem icon="doc-upload" label={m.newDocumentChat} onClick={docs.pick} />
       <SidebarNavItem
         href="/documents"
         icon="doc-book"
         label={m.materials}
         active={pathname === "/documents"}
-        trailing={
-          <span
-            role="button"
-            tabIndex={0}
-            aria-label={m.newDocumentChat}
-            onClick={(e) => {
-              e.preventDefault();
-              e.stopPropagation();
-              docs.pick();
-            }}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" || e.key === " ") {
-                e.preventDefault();
-                docs.pick();
-              }
-            }}
-            className="flex size-[26px] items-center justify-center rounded-[13px] text-icon transition-colors hover:bg-accent"
-          >
-            <Icon name="plus-sm" size={17} />
-          </span>
-        }
       />
 
-      {materials.length > 0 && (
-        <SidebarSection title={m.sharedMaterials}>
-          {materials.map((mat) => (
-            <MaterialRow key={mat.id} material={mat} active={mat.id === currentId} />
-          ))}
-        </SidebarSection>
-      )}
+      {/* The files themselves are listed once, on the Materials page (owner: no duplicate items in the sidebar). */}
       {docs.chats.length > 0 && (
         <SidebarSection title={m.recents}>
           {docs.chats.map((c) => {
@@ -92,49 +69,12 @@ function List() {
                     className="absolute inset-0 rounded-[10px] bg-nav-active shadow-soft"
                   />
                 )}
-                <span className="relative min-w-0 flex-1 truncate text-[13.5px] text-foreground-secondary">{c.title}</span>
+                <span className="relative min-w-0 flex-1 truncate text-[13.5px] text-foreground-secondary">{docsChatTitle(c, docs.documents, msgs.app.documents.chatFiles.more)}</span>
               </Link>
             );
           })}
         </SidebarSection>
       )}
     </>
-  );
-}
-
-/** Figma "Material Item": 46px row with file badge, name and status line. */
-function MaterialRow({ material: m, active }: { material: Material; active: boolean }) {
-  const materialMeta = useMaterialMeta();
-  return (
-    <Link
-      href={`/documents/${m.id}`}
-      aria-current={active ? "page" : undefined}
-      className={cn(
-        "relative flex h-[46px] w-full shrink-0 items-center gap-[10px] rounded-[12px] px-[10px] transition-colors",
-        !active && "hover:bg-accent/60",
-      )}
-    >
-      {active && (
-        <motion.span
-          layoutId="doc-material-active"
-          transition={SPRING}
-          className="absolute inset-0 rounded-[12px] bg-nav-active shadow-soft"
-        />
-      )}
-      <span className="relative">
-        <FileBadge kind={m.kind} />
-      </span>
-      <span className="relative flex min-w-0 flex-1 flex-col gap-px whitespace-nowrap">
-        <span className="truncate text-[13px] font-medium text-foreground">{m.name}</span>
-        <span
-          className={cn(
-            "truncate text-[11px]",
-            m.status === "embedding" ? "text-orange-foreground" : m.status === "failed" ? "text-destructive" : "text-muted-foreground",
-          )}
-        >
-          {materialMeta(m)}
-        </span>
-      </span>
-    </Link>
   );
 }

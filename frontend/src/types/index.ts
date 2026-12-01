@@ -4,6 +4,7 @@
  */
 
 import type { Localized } from "@/i18n/config";
+import type { FeatureKey } from "@/lib/status";
 
 export type User = {
   id: string;
@@ -12,13 +13,13 @@ export type User = {
   plan: string; // e.g. "Student · Free"
 };
 
-export type ModelState = "ready" | "loading" | "idle";
+export type ModelState = "ready" | "loading" | "idle" | "unavailable";
 
 export type ModelStatus = {
-  name: string; // "Gemma 4 E2B"
+  name: string; // "Llama 3.2"
   state: ModelState;
-  /** Status line under the name ("EmbeddingGemma loaded · Queue 0"). The state label comes from the dictionary. */
-  detail: Localized<string>;
+  /** Status line under the name, already in the UI language. The state label comes from the dictionary. */
+  detail: string;
 };
 
 export type AppSection = "chat" | "documents" | "image" | "learn";
@@ -34,4 +35,6 @@ export type ChatSummary = {
 export type Suggestion = {
   id: string;
   label: Localized<string>;
+  /** A host feature the suggestion only makes sense with (shown disabled, with the reason, when it is off). */
+  needs?: FeatureKey;
 };

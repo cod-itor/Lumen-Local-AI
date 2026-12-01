@@ -1,5 +1,6 @@
 package com.learnai.controller;
 
+import com.learnai.client.AiFeatures;
 import com.learnai.client.AiServiceClient;
 import com.learnai.exception.ApiException;
 import com.learnai.ratelimit.RateLimit;
@@ -26,22 +27,22 @@ public class VoiceController {
 
     private final VoiceTokens tokens;
     private final AiServiceClient ai;
+    private final AiFeatures features;
 
     public record TtsRequest(@NotBlank @Size(max = 1000) String text, @NotNull @Pattern(regexp = "EN|KM") String lang) {}
 
     @RateLimit("voice.token")
     @PostMapping("/api/voice/token")
     public VoiceTokens.Issued token(@AuthenticationPrincipal CurrentUser user) {
-        if (!ai.capabilities().path("features").path("voice").asBoolean(false)) {
-            throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "FEATURE_UNAVAILABLE", "Voice input is not installed on this server.");
-        }
+        features.require(AiFeatures.Feature.VOICE);
         return tokens.issue(user.id());
     }
 
     @PostMapping("/api/voice/tts")
     public ResponseEntity<byte[]> tts(@AuthenticationPrincipal CurrentUser user, @Valid @RequestBody TtsRequest body) {
         if (!ai.capabilities().path("features").path("tts").asBoolean(false)) {
-            throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "FEATURE_UNAVAILABLE", "Read aloud is not installed on this server.");
+            throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "FEATURE_UNAVAILABLE",
+                    "Read aloud is not installed on this server.", AiFeatures.details("tts", AiFeatures.NOT_INSTALLED));
         }
         return ResponseEntity.ok().contentType(MediaType.parseMediaType("audio/wav")).body(ai.tts(body.text(), body.lang()));
     }

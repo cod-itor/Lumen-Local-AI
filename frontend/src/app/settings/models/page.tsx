@@ -1,11 +1,6 @@
-import type { Metadata } from "next";
-import { ModelsManager } from "@/components/settings/models-manager";
+import { redirect } from "next/navigation";
 
-export const metadata: Metadata = {
-  title: "Your models — Lumen",
-  description: "Choose the model that answers your chats: the host model, a model in your browser, or your own Ollama.",
-};
-
+/** Settings → Models → Manage, now inside the Settings dialog (old links, ./setup.sh texts and notices land here). */
 export default function ModelsPage() {
-  return <ModelsManager />;
+  redirect("/chat?settings=manage-models");
 }

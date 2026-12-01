@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+. "$(dirname "$0")/_lib.sh"
+log_call "$@"
+case "$*" in
+  *machdep.cpu.brand_string*) echo "Apple M1 Pro" ;;
+  *sysctl.proc_translated*) echo 0 ;;
+  *hw.optional.arm64*) echo 1 ;;
+  *kern.hv_vmm_present*) echo 0 ;;
+  *vm.swapusage*) echo "total = 0.00M  used = 0.00M  free = 0.00M  (encrypted)" ;;
+  *hw.memsize*) echo 17179869184 ;;
+esac
+exit 0

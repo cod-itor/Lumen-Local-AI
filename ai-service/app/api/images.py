@@ -8,8 +8,8 @@ from typing import Any
 from fastapi import APIRouter, Body, Depends
 from sse_starlette.sse import EventSourceResponse
 
+from app import features
 from app.api.harness import _sse
-from app.api.system import features
 from app.auth import require_internal_token
 from app.config import get_settings
 from app.errors import ServiceError
@@ -26,8 +26,8 @@ def _inside(rel: str) -> Path:
 
 
 def _job(body: dict[str, Any]) -> dict[str, Any]:
-    if not features(get_settings())["images"]:
-        raise ServiceError("FEATURE_UNAVAILABLE", "Image generation is not installed on this machine.", 503)
+    if features.images_off(get_settings()) is not None:  # files and library only: cheap, no network
+        raise features.unavailable("images")
     prompt = str(body.get("prompt") or "").strip()
     if not 1 <= len(prompt) <= 1000:
         raise ServiceError("VALIDATION_ERROR", "prompt must be 1–1000 characters.", 400)
@@ -90,8 +90,8 @@ async def images_variations(body: dict[str, Any] = Body(...)) -> EventSourceResp
 async def images_remove_background(body: dict[str, Any] = Body(...)) -> dict[str, Any]:  # noqa: B008
     from app.images.background import remove_background
 
-    if not features(get_settings())["bgRemoval"]:
-        raise ServiceError("FEATURE_UNAVAILABLE", "Background removal is not installed on this machine.", 503)
+    if features.bg_removal_off(get_settings()) is not None:
+        raise features.unavailable("bgRemoval")
     src, dst = _inside(str(body.get("inputPath") or "")), _inside(str(body.get("outputPath") or ""))
     info = await remove_background(src, dst)
     return {"outputPath": str(dst.relative_to(get_settings().storage_dir.resolve())), **info}

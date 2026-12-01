@@ -1,19 +1,18 @@
 "use client";
 
-import Link from "next/link";
 import { ArrowLeft, Check, Copy, Globe, HardDrive, Laptop, Loader2, Server, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { Logo } from "@/components/landing/top-nav";
-import { ThemeToggle } from "@/components/theme-toggle";
+import { featureTextOf, setupErrorOf } from "@/components/app/setup-notice";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { format } from "@/i18n/messages";
 import { useMessages } from "@/i18n/provider";
 import { api, ApiError } from "@/lib/api";
-import { testOllama, type OllamaTestCode } from "@/lib/providers/ollamaTest";
+import { ollamaTestCodeOf, testOllama, type OllamaTestCode } from "@/lib/providers/ollamaTest";
 import { providerCatalog, providerRegistry } from "@/lib/providers/registry";
 import { webgpuSupport } from "@/lib/providers/webgpu";
 import { DEMO } from "@/lib/demo/mode";
+import { useOptionalStatus } from "@/lib/status";
 import { cn } from "@/lib/utils";
 import type { CreateProviderRequest, ProviderCatalogDto, ProviderDto, ProviderTestResultRequest } from "@/types/api";
 
@@ -22,7 +21,8 @@ const DEFAULT_OLLAMA = "http://localhost:11434";
 const KIND_ICON = { HOST: Server, BROWSER: Globe, LOCAL_OLLAMA: Laptop, REMOTE_URL: HardDrive } as const;
 
 /** Settings → Models (FRONTEND.md §7.8): list, default, test, remove, add a browser model or the visitor's Ollama. */
-export function ModelsManager() {
+/** Settings → Models → Manage, inside the Settings dialog (the app shell provides the status). */
+export function ModelsManager({ onBack }: { onBack: () => void }) {
   const m = useMessages();
   const s = m.providers;
   const [providers, setProviders] = useState<ProviderDto[] | null>(null);
@@ -56,6 +56,15 @@ export function ModelsManager() {
     };
   }, []);
 
+  // Host chat turned on or off (e.g. Ollama started): the built-in model's row is only current after a new read.
+  const hostChat = useOptionalStatus()?.features?.hostChat;
+  const seenHost = useRef<boolean | undefined>(undefined);
+  useEffect(() => {
+    if (hostChat === undefined) return;
+    if (seenHost.current !== undefined && seenHost.current !== hostChat) void load();
+    seenHost.current = hostChat;
+  }, [hostChat, load]);
+
   const setWork = (id: string, v: string | null) =>
     setWorking((w) => {
       const n = { ...w };
@@ -64,7 +73,8 @@ export function ModelsManager() {
       return n;
     });
   const note = (id: string, v: string) => setNotes((n) => ({ ...n, [id]: v }));
-  const errText = (e: unknown) => format(s.error, { message: e instanceof Error ? e.message : String(e) });
+  const errText = (e: unknown) =>
+    setupErrorOf(m.app.setup, e) ?? format(s.error, { message: e instanceof Error ? e.message : String(e) });
 
   /** Test a provider the way its kind needs (FRONTEND.md §7.8 / §8.2) and store the result. */
   const test = async (p: ProviderDto) => {
@@ -138,31 +148,16 @@ export function ModelsManager() {
   };
 
   return (
-    <div className="relative flex-1 overflow-x-clip">
-      <header className="sticky top-0 z-40 px-4 pt-4 sm:px-8">
-        <nav className="glass mx-auto flex h-14 max-w-[980px] items-center justify-between rounded-2xl pr-2 pl-4">
-          <div className="flex items-center gap-3">
-            <Link href="/" aria-label={m.common.lumenHome}>
-              <Logo />
-            </Link>
-            <span className="hidden h-5 w-px bg-border sm:block" />
-            <span className="hidden text-[15px] font-medium text-muted-foreground sm:block">{s.title}</span>
-          </div>
-          <div className="flex items-center gap-1.5">
-            <ThemeToggle />
-            <Link href="/settings" className={cn(buttonVariants({ variant: "ghost", size: "sm" }), "rounded-full")}>
-              <ArrowLeft /> {s.back}
-            </Link>
-            <Link href="/chat" className={cn(buttonVariants({ variant: "ghost", size: "sm" }), "rounded-full")}>
-              {m.common.backToLumen}
-            </Link>
-          </div>
-        </nav>
-      </header>
-
-      <main className="mx-auto flex max-w-[980px] flex-col gap-12 px-4 pt-10 pb-24 sm:px-8">
+    <div className="flex flex-col gap-10">
         <div className="flex flex-col gap-2">
-          <h1 className="text-[30px] font-semibold tracking-[-0.8px] text-foreground">{s.title}</h1>
+          <button
+            type="button"
+            onClick={onBack}
+            className={cn(buttonVariants({ variant: "ghost", size: "sm" }), "-ml-2 self-start rounded-full")}
+          >
+            <ArrowLeft /> {s.back}
+          </button>
+          <h3 className="text-[24px] leading-[30px] font-semibold tracking-[-0.5px] text-foreground sm:text-[26px]">{s.title}</h3>
           <p className="max-w-[680px] text-[15.5px] leading-[24px] text-muted-foreground">{s.description}</p>
         </div>
 
@@ -196,12 +191,11 @@ export function ModelsManager() {
 
         {catalog && providers && (
           <section className="flex flex-col gap-5">
-            <h2 className="text-[24px] font-semibold tracking-[-0.5px] text-foreground">{s.add.title}</h2>
+            <h4 className="text-[19px] font-semibold tracking-[-0.3px] text-foreground">{s.add.title}</h4>
             <AddBrowser catalog={catalog} existing={providers} onAdd={create} />
             <AddOllama catalog={catalog} onAdd={create} />
           </section>
         )}
-      </main>
     </div>
   );
 }
@@ -216,8 +210,19 @@ function ProviderRow(props: {
   onRemoveFiles: () => void;
 }) {
   const { p, working } = props;
-  const s = useMessages().providers;
+  const msgs = useMessages();
+  const s = msgs.providers;
+  const status = useOptionalStatus();
   const Icon = KIND_ICON[p.kind];
+  // Our own EN/KM text instead of the stored English one: the built-in model's reason when it can't answer (not
+  // installed / Ollama not running), and the browser-side Ollama test's message by its code.
+  const ollamaCode = p.kind === "LOCAL_OLLAMA" ? ollamaTestCodeOf(p.lastTestMessage) : null;
+  // A HOST row with chat=false while the status says host chat is on is stale (a new list read is on its way).
+  const staleHost = p.kind === "HOST" && !p.features.chat && status?.features?.hostChat === true;
+  const testMessage = staleHost
+    ? null
+    : ((p.kind === "HOST" && !p.features.chat ? featureTextOf(msgs.app.setup, status, "hostChat") : null) ??
+      (ollamaCode ? s.ollama.errors[ollamaCode] : p.lastTestMessage));
   const statusTone =
     p.status === "OK" ? "bg-success/15 text-success-foreground" : p.status === "FAILED" ? "bg-destructive/10 text-destructive" : "bg-foreground/8 text-muted-foreground";
   return (
@@ -241,8 +246,8 @@ function ProviderRow(props: {
         <span className={cn("rounded-full px-2.5 py-1 text-[12px] font-semibold", statusTone)}>{s.status[p.status]}</span>
       </div>
       <p className="text-[13px] text-muted-foreground">{s.kindHints[p.kind]}</p>
-      {p.lastTestMessage && p.status !== "UNTESTED" && (
-        <p className="text-[13px] text-muted-foreground">{format(s.lastTested, { message: p.lastTestMessage })}</p>
+      {testMessage && p.status !== "UNTESTED" && (
+        <p className="text-[13px] text-muted-foreground">{format(s.lastTested, { message: testMessage })}</p>
       )}
       {props.note && <p className="text-[13px] text-foreground">{props.note}</p>}
       <div className="flex flex-wrap items-center gap-2">

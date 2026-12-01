@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+. "$(dirname "$0")/_lib.sh"
+log_call "$@"
+case $1 in -p) [ -f "$S/quarantine" ] && { echo 0083; exit 0; }; exit 1 ;; esac
+exit 0

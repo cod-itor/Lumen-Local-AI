@@ -191,41 +191,84 @@ export function chatAnswer(q: string, history: string[]): Answer {
   return { title: cap(words(q).slice(0, 4).join(" ") || "New chat"), text: generic(q) + DEMO_NOTE };
 }
 
-/** WEB pipeline: the same writer, cited against three search-result cards. */
-export function webAnswer(q: string): { text: string; sources: { title: string; url: string; siteName: string; snippet: string }[] } {
+/** WEB pipeline: the same writer, cited against five search-result cards (as structured as the real harness writes). */
+export function webAnswer(q: string): {
+  text: string;
+  sources: { title: string; url: string; siteName: string; snippet: string; publishedAt?: string }[];
+} {
   const t = topicFor(q);
   const subject = t?.title ?? cap(words(q).slice(0, 4).join(" ") || "your question");
   const enc = encodeURIComponent(subject);
+  const low = subject.toLowerCase();
   const sources = [
     {
       title: `${subject} — Wikipedia`,
       url: `https://en.wikipedia.org/wiki/Special:Search?search=${enc}`,
       siteName: "en.wikipedia.org",
-      snippet: `An encyclopedia overview of ${subject.toLowerCase()}: background, key facts and history.`,
+      snippet: `An encyclopedia overview of ${low}: background, key facts and history.`,
+      publishedAt: "2001-11-02", // an article's creation date: too old to mean anything, so the list hides it
     },
     {
       title: `${subject} | Britannica`,
       url: `https://www.britannica.com/search?query=${enc}`,
       siteName: "britannica.com",
-      snippet: `An expert-reviewed article that explains ${subject.toLowerCase()} with examples.`,
+      snippet: `An expert-reviewed article that explains ${low} with examples.`,
     },
     {
       title: `${subject} explained — Khan Academy`,
       url: `https://www.khanacademy.org/search?page_search_query=${enc}`,
       siteName: "khanacademy.org",
-      snippet: `Lessons and practice questions on ${subject.toLowerCase()} for students.`,
+      snippet: `Lessons and practice questions on ${low} for students.`,
+    },
+    {
+      title: `What is ${low}? A short guide`,
+      url: `https://sciencenotes.org/?s=${enc}`,
+      siteName: "sciencenotes.org",
+      snippet: `A short study guide to ${low} with a diagram and a summary table.`,
+      publishedAt: "2026-10-14",
+    },
+    {
+      title: `${subject} — National Geographic Education`,
+      url: `https://education.nationalgeographic.org/search?q=${enc}`,
+      siteName: "education.nationalgeographic.org",
+      snippet: `A classroom resource on ${low} with photos and vocabulary.`,
+    },
+    {
+      title: `${subject} — BBC Bitesize`,
+      url: `https://www.bbc.co.uk/search?q=${enc}`,
+      siteName: "bbc.co.uk",
+      snippet: `A revision guide to ${low} with a short video and a quiz.`,
+      publishedAt: "2026-06-03",
+    },
+    {
+      title: `${subject}: frequently asked questions`,
+      url: `https://www.nasa.gov/?search=${enc}`,
+      siteName: "nasa.gov",
+      snippet: `Answers to common questions about ${low}.`,
+    },
+    {
+      title: `Teaching ${low} — lesson plan`,
+      url: `https://www.ck12.org/search/?q=${enc}`,
+      siteName: "ck12.org",
+      snippet: `A lesson plan on ${low} with activities for a class.`,
     },
   ];
-  const body = t
-    ? t.en.split("\n\n").slice(0, 3).join("\n\n")
-    : `**${subject}** is covered by several reliable sources.`;
-  const text = `${body} [1]
+  const overview = t
+    ? t.en.split("\n\n")[0]
+    : `**${subject}** is covered by several reliable sources, which agree on the basics.`;
+  // Different questions read a different number of pages (1–8), so the sources card visibly changes between answers.
+  const k = [1, 3, 4, 5, 8][[...q].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7) % 5];
+  const text = `${overview} [1]
 
-**What the sources add**
-- The encyclopedia entry gives the background and key facts [1].
-- Britannica explains it with worked examples [2].
-- Khan Academy has short lessons and practice questions if you want to study it further [3].${DEMO_NOTE}`;
-  return { text, sources };
+## Key points
+- **Background:** the encyclopedia entry gives the history and the key facts [1].
+- **Worked examples:** ${k >= 2 ? `Britannica explains it step by step [2]${k >= 4 ? ", [4]" : ""}` : "the same entry walks through an example [1]"}.
+- **Practice:** ${k >= 3 ? "Khan Academy has short lessons and questions to check yourself [3]" : "try explaining it to a friend in two sentences"}.${
+    k >= 8 ? "\n- **Revision:** BBC Bitesize [6], NASA [7] and CK-12 [8] have short guides and lesson plans." : ""
+  }${
+    k >= 5 ? "\n\n## Where to learn more\nNational Geographic has photos and vocabulary for a class presentation [5]." : ""
+  }${DEMO_NOTE}`;
+  return { text, sources: sources.slice(0, k) };
 }
 
 /** Very small, safe calculator for "what is 12*7" style questions. Returns null when the text is not plain math. */

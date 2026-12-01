@@ -94,6 +94,10 @@ async def main() -> None:
         cases = [c for c in suite.cases if c.id in args.case]
     head = f"Model Test {suite.id} v{suite.version} · {args.mode} · {len(cases)} cases"
     print(f"{head} · {model} · rules {rules().version}")
+    if suite.clock:
+        print(f"Clock: {suite.clock['now']} ({suite.clock['timezone']}), fixed by the suite")
+    else:
+        print("Clock: the real time (the suite sets no clock)")
     results = []
     for c in cases:
         t0 = time.monotonic()

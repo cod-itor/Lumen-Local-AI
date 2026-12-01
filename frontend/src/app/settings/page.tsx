@@ -1,13 +1,6 @@
-import type { Metadata } from "next";
-import { SettingsView } from "@/components/settings/settings-view";
-import { getAiSettings } from "@/services/settings";
+import { redirect } from "next/navigation";
 
-export const metadata: Metadata = {
-  title: "Settings — Lumen",
-  description: "Your account, the model that answers you, language, appearance and privacy.",
-};
-
-export default async function SettingsPage() {
-  const ai = await getAiSettings();
-  return <SettingsView content={ai} />;
+/** Settings is a dialog over the app now: an old link or bookmark opens the app with Settings open. */
+export default function SettingsPage() {
+  redirect("/chat?settings=menu");
 }

@@ -34,7 +34,9 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 
 /** Every database change of a turn, each in its own transaction (BACKEND.md §7.1–7.6). */
@@ -46,10 +48,13 @@ public class TurnStore {
 
     public record Created(UUID turnId, UUID userMessageId) {}
 
-    /** What the MESSAGE task handler saves (from finalize, or from a prepare-time blocked/abstained event). */
+    /**
+     * What the MESSAGE task handler saves (from finalize, or from a prepare-time blocked/abstained event).
+     * `rulesOff`: the rule ids finalize reports off for this turn; null → prepare_context.rulesOff.
+     */
     public record MessageResult(String content, String originalContent, JsonNode translations, MessageStatus status,
                                 JsonNode guard, JsonNode grounding, JsonNode suggestions, JsonNode stats,
-                                String finishReason) {}
+                                String finishReason, JsonNode rulesOff) {}
 
     private final HarnessTurnRepository turns;
     private final ChatRepository chats;
@@ -313,7 +318,20 @@ public class TurnStore {
                 : r.suggestions());
         m.set("stats", r.stats() == null ? json.nullNode() : stats(r.stats()));
         m.put("finishReason", r.finishReason());
+        ArrayNode off = rulesOff(r.rulesOff() != null && r.rulesOff().isArray() ? r.rulesOff()
+                : ctx == null ? null : ctx.path("rulesOff"));
+        if (!off.isEmpty()) m.set("rulesOff", off); // absent when every rule was on (API_CONTRACT MessageMeta)
         return m;
+    }
+
+    /** The rule ids that were off for an answer: strings only, each once. */
+    private ArrayNode rulesOff(JsonNode reported) {
+        ArrayNode out = json.createArrayNode();
+        if (reported == null || !reported.isArray()) return out;
+        Set<String> seen = new LinkedHashSet<>();
+        for (JsonNode id : reported) if (id.isString() && !id.asString().isBlank()) seen.add(id.asString());
+        seen.forEach(out::add);
+        return out;
     }
 
     private JsonNode stats(JsonNode s) {

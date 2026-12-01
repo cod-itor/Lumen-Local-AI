@@ -7,6 +7,7 @@ import re
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import yaml
 from jsonschema import Draft202012Validator
@@ -195,6 +196,7 @@ def _load_mode(path: Path, schemas: dict[str, Any], errors: list[str]) -> Mode |
         abstain_text=meta.get("abstain_text"),
         stop=tuple(meta.get("stop") or ()),
         variables=tuple(declared),
+        variant=bool(meta.get("variant")),
     )
 
 
@@ -209,14 +211,55 @@ def _compile(patterns: dict[str, list[re.Pattern[str]]], key: str, sources: list
 
 def _compile_all(harness: dict[str, Any], guard: dict[str, Any], errors: list[str]) -> dict[str, list[re.Pattern[str]]]:
     p: dict[str, list[re.Pattern[str]]] = {}
+    shape = harness.get("answerShape") or {}
+    _compile(p, "answerShape.broad", shape.get("broad") or [], errors)
+    _compile(p, "answerShape.narrow", shape.get("narrow") or [], errors)
+    _compile(p, "answerShape.dropLabels", shape.get("dropLabels") or [], errors)
+    style = harness.get("style") or {}
+    _compile(p, "style.sourceNarration", style.get("sourceNarration") or [], errors)
+    _compile(p, "style.sourceTalkSentences", style.get("sourceTalkSentences") or [], errors)
+    for key in ("sourceLabelLead", "referenceListHeader"):
+        _compile(p, f"style.{key}", [style[key]] if style.get(key) else [], errors)
     for intent, srcs in (harness.get("router", {}).get("intents") or {}).items():
         _compile(p, f"router.{intent}", srcs, errors)
     router = harness.get("router", {})
     for key in ("followUpPatterns", "answerInKhmerPatterns", "answerInEnglishPatterns", "languageRequestStrip"):
         _compile(p, f"router.{key}", router.get(key) or [], errors)
+    skip = (harness.get("web") or {}).get("skip") or {}
+    _compile(p, "web.skip", skip.get("patterns") or [], errors)
+    _compile(p, "web.queryStrip", (harness.get("web") or {}).get("queryStripPatterns") or [], errors)
+    _compile(
+        p, "web.query.ellipsis", ((harness.get("web") or {}).get("query") or {}).get("ellipsisPatterns") or [], errors
+    )
+    _compile(p, "web.skip.secondQuestion", skip.get("secondQuestionPatterns") or [], errors)
+    _compile(p, "web.skip.datetimeNow", skip.get("datetimeNowPatterns") or [], errors)
+    search = (harness.get("web") or {}).get("search") or {}
+    for key in (
+        "ignore",
+        "signals",
+        "knowledge",
+        "knowledgeNotAfterAnswer",
+        "moreAboutTopic",
+        "secondQuestionKnowledge",
+        "nameOnly",
+        "request",
+        "never",
+        "calculation",
+    ):
+        _compile(p, f"web.search.{key}", search.get(key) or [], errors)
+    ver = harness.get("verify") or {}
+    for key in ("claimSkipPatterns", "namePatterns"):
+        _compile(p, f"verify.{key}", ver.get(key) or [], errors)
+    conv = (harness.get("router") or {}).get("conversation") or {}
+    for key in ("firstPatterns", "recallPatterns", "questionPatterns"):
+        _compile(p, f"router.conversation.{key}", conv.get(key) or [], errors)
     _compile(p, "retrieval.overview", harness.get("retrieval", {}).get("overviewPatterns") or [], errors)
     _compile(p, "grounding.meta", harness.get("grounding", {}).get("metaPatterns") or [], errors)
     _compile(p, "grounding.specificFacts", harness.get("grounding", {}).get("specificFactPatterns") or [], errors)
+    for key in ("openers", "closers"):
+        _compile(p, f"style.{key}", (harness.get("style") or {}).get(key) or [], errors)
+    for key, srcs in ((harness.get("answerFormat") or {}).get("detect") or {}).items():
+        _compile(p, f"answerFormat.{key}", srcs or [], errors)
     for rule in guard.get("rules") or []:
         _compile(p, f"guard.rule.{rule.get('id')}", rule.get("patterns") or [], errors)
         _compile(p, f"guard.except.{rule.get('id')}", rule.get("exceptPatterns") or [], errors)
@@ -231,6 +274,25 @@ def _compile_all(harness: dict[str, Any], guard: dict[str, Any], errors: list[st
     if invisible:
         _compile(p, "guard.invisible", ["[" + "".join(invisible) + "]"], errors)
     return p
+
+
+def _suite_clock(raw: Any, where: str, errors: list[str]) -> dict[str, str] | None:
+    """`clock: {now: <ISO date-time with offset>, timezone: <IANA name>}` → the fixed clock of a Model Test suite."""
+    if raw is None:
+        return None
+    if not isinstance(raw, dict) or not raw.get("now"):
+        errors.append(f"{where}: clock needs 'now' (an ISO date-time with an offset)")
+        return None
+    now, tz = str(raw["now"]), str(raw.get("timezone") or "Asia/Phnom_Penh")
+    try:
+        parsed = datetime.fromisoformat(now.replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            raise ValueError("no offset")
+        ZoneInfo(tz)
+    except (ValueError, ZoneInfoNotFoundError) as e:
+        errors.append(f"{where}: bad clock ({e})")
+        return None
+    return {"now": now, "timezone": tz}
 
 
 def _load_suites(folder: Path, fixtures: dict[str, str], errors: list[str]) -> dict[str, EvalSuite]:
@@ -270,9 +332,49 @@ def _load_suites(folder: Path, fixtures: dict[str, str], errors: list[str]) -> d
                 )
             )
         suites[data.get("suite", path.stem)] = EvalSuite(
-            id=data.get("suite", path.stem), version=int(data.get("version", 1)), cases=tuple(cases)
+            id=data.get("suite", path.stem),
+            version=int(data.get("version", 1)),
+            cases=tuple(cases),
+            clock=_suite_clock(data.get("clock"), where, errors),
         )
     return suites
+
+
+def _check_catalog(catalog: dict[str, Any], guardrails: dict[str, Any], errors: list[str]) -> None:
+    """catalog.yaml: known groups, EN + KM texts, one entry per guard category, reasons for every locked id."""
+    from app.harness.switches import CODE_LOCKED, GROUPS
+
+    def localized(v: Any) -> bool:
+        return isinstance(v, dict) and all(isinstance(v.get(k), str) and v[k].strip() for k in ("EN", "KM"))
+
+    groups = [g.get("id") for g in catalog.get("groups") or [] if isinstance(g, dict)]
+    if groups != list(GROUPS):
+        errors.append(f"catalog.yaml: groups must be {list(GROUPS)}, got {groups}")
+    for g in catalog.get("groups") or []:
+        if not (localized(g.get("title")) and localized(g.get("description"))):
+            errors.append(f"catalog.yaml: group {g.get('id')} needs an EN + KM title and description")
+    entries = catalog.get("rules") or {}
+    for rid, e in entries.items():
+        if not isinstance(e, dict) or e.get("group") not in GROUPS:
+            errors.append(f"catalog.yaml: rule {rid} needs a group out of {list(GROUPS)}")
+        elif not (localized(e.get("title")) and localized(e.get("description"))):
+            errors.append(f"catalog.yaml: rule {rid} needs an EN + KM title and description")
+        if not re.fullmatch(r"(guard|protect|quality|system)\.[a-z_]+", str(rid)):
+            errors.append(f"catalog.yaml: rule id {rid!r} is not guard|protect|quality|system.<name>")
+    cats = set((guardrails.get("categories") or {}).keys())
+    for c in sorted(cats - {r.removeprefix("guard.") for r in entries if r.startswith("guard.")}):
+        errors.append(f"catalog.yaml: guard category {c} has no entry guard.{c}")
+    for rid in entries:
+        if rid.startswith("guard.") and rid.removeprefix("guard.") not in cats:
+            errors.append(f"catalog.yaml: {rid} is not a guardrails.yaml category")
+    locked = catalog.get("locked") or {}
+    for rid, reason in locked.items():
+        if rid not in entries:
+            errors.append(f"catalog.yaml: locked id {rid} is not a rule")
+        if not localized(reason):
+            errors.append(f"catalog.yaml: locked id {rid} needs an EN + KM reason")
+    for rid in sorted(CODE_LOCKED - set(locked)):
+        errors.append(f"catalog.yaml: {rid} is always locked by the code and needs a reason under `locked`")
 
 
 def rules_version(rules_dir: Path) -> str:
@@ -325,6 +427,7 @@ def load_rules(rules_dir: Path, app_name: str = "Lumen") -> Rules:
     harness = yaml_file("harness.yaml")
     guardrails = yaml_file("guardrails.yaml")
     models = yaml_file("models.yaml")
+    catalog = yaml_file("catalog.yaml")
     system = _load_system(rules_dir / "system_prompt.md", errors)
     schemas = _load_schemas(rules_dir / "schemas", errors)
     modes: dict[str, Mode] = {}
@@ -347,6 +450,7 @@ def load_rules(rules_dir: Path, app_name: str = "Lumen") -> Rules:
             if tokens > MAX_SYSTEM_TOKENS:
                 errors.append(f"modes/{mode.id}.md: system message is ~{tokens} tokens (max {MAX_SYSTEM_TOKENS})")
 
+    _check_catalog(catalog, guardrails, errors)
     if errors:
         raise RulesInvalid(errors)
     return Rules(
@@ -361,4 +465,5 @@ def load_rules(rules_dir: Path, app_name: str = "Lumen") -> Rules:
         suites=suites,
         fixtures=fixtures,
         patterns=patterns,
+        catalog=catalog,
     )

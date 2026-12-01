@@ -12,20 +12,42 @@
 
 `AI_PROFILE=full` (MacBook / GPU machine) or `lite` (CPU server). Each feature can be forced with an env flag.
 
-| Feature | Env flag | `full` default | `lite` default | Needs |
-|---|---|---|---|---|
-| Host chat model (HOST provider) | `FEATURE_HOST_CHAT` | on | off | Ollama chat model |
-| Embeddings, ingest, retrieval | always on | on | on | Ollama embedding model |
-| Web search | `FEATURE_WEB_SEARCH` | on | on | SearXNG |
-| Translation (NLLB) | `FEATURE_TRANSLATION` | on | on | CTranslate2 model files |
-| Voice (speech-to-text) | `FEATURE_VOICE` | on | on | faster-whisper models |
-| Images (generate, variations) | `FEATURE_IMAGES` | on | off | FLUX.2 [klein] 4B |
-| Background removal | `FEATURE_BG_REMOVAL` | on | on | rembg (CPU) |
-| Text-to-speech | `FEATURE_TTS` | off | off | Piper / MMS-TTS (license notes §11.3) |
-| Injection classifier | `GUARD_INJECTION_CLASSIFIER` | off | off | Prompt Guard 2 (HF login) |
-| Content classifier | `GUARD_CONTENT_CLASSIFIER` | off | off | `llama-guard3:1b` in Ollama |
+A flag is true only when the feature would work right now (`app/features.py`, the one source for `/capabilities`,
+`/status`, the startup log and every refusal). Folder checks need every file, so a half-finished download counts as
+not installed. Ollama's model list and SearXNG are probed at most once per 10 s (2 s / 1.5 s timeouts).
 
-A disabled feature's endpoints return `503 {"code":"FEATURE_UNAVAILABLE"}`. `GET /capabilities` reports the effective flags.
+| Flag | Feature (`./setup.sh` choice) | Env switch | `full` default | `lite` default | On only when |
+|---|---|---|---|---|---|
+| `hostChat` | Chat with the built-in model | `FEATURE_HOST_CHAT` | on | off | Ollama answers and `OLLAMA_CHAT_MODEL` is in its model list |
+| `documents` | Documents (upload, document questions, Model Test document cases) | `FEATURE_DOCUMENTS` | on | on | switched on, Ollama answers and `OLLAMA_EMBED_MODEL` is in its model list (`FEATURE_DOCUMENTS=false` → off as `notInstalled` whatever Ollama does; `webSearch` follows it) |
+| `webSearch` | Web search | `FEATURE_WEB_SEARCH` | on | on | `documents` is true (pages are embedded) and SearXNG answers `/healthz` |
+| `translation` | Khmer translation (NLLB) | `FEATURE_TRANSLATION` | on | on | `TRANSLATION_MODEL_DIR` has `model.bin`, `sentencepiece.bpe.model`, `shared_vocabulary.json` (or `.txt`) |
+| `voice` | Voice input, English | `FEATURE_VOICE` | on | on | `faster-whisper` installed and `models/faster-whisper-<WHISPER_EN_MODEL>/` has `model.bin`, `config.json`, `tokenizer.json`, `vocabulary.txt` (or `.json`) |
+| `voiceKhmer` | Voice input, Khmer | (follows `voice`) | on | on | `voice` is true and `WHISPER_KM_MODEL_DIR` has `model.bin`, `config.json`, `tokenizer.json`, `vocabulary.json` (or `.txt`) |
+| `images` | Image generation (generate, variations) | `FEATURE_IMAGES` | on | off | `IMAGE_BACKEND=mflux`, `mflux` installed (uv group `images`) and `IMAGE_MODEL_DIR` has complete `transformer/`, `text_encoder/`, `vae/` weights (every shard in each index) and `tokenizer/tokenizer.json` |
+| `bgRemoval` | Background removal | `FEATURE_BG_REMOVAL` | on | on | `rembg` installed, `REMBG_MODEL` is allowed (§10.2) and its `.onnx` file exists where rembg 2.0.85 looks: `~/.rembg/models/<name>/` or the old flat `~/.u2net/` (`U2NET_HOME`, `REMBG_HOME`, `XDG_DATA_HOME` respected) |
+| `tts` | Read aloud (not offered) | `FEATURE_TTS` | off | off | switched on (no engine in this build, §11.3) |
+| `guardClassifier` | (not offered) | `GUARD_INJECTION_CLASSIFIER`, `GUARD_CONTENT_CLASSIFIER` | off | off | one of the two is on |
+
+Every flag that is off has a reason (shared rules, Amendment 1). `notRunning`: the feature is not switched off and
+the program it needs does not answer right now (Ollama for `hostChat`, `documents` and `webSearch`; SearXNG for
+`webSearch`). With Ollama down nobody can tell whether a model is installed, so that is `notRunning` too.
+Everything else is `notInstalled`: switched off, files missing or incomplete, the model not in Ollama's list while
+Ollama answers, a library or machine that cannot run it. `/capabilities` and `/status` send
+`featureReasons: {<flag>: "notInstalled" | "notRunning"}` with one entry per false flag.
+
+A feature that is off is refused before any work with `503 {"code":"FEATURE_UNAVAILABLE","message":…,"retryable":…,
+"details":{"feature":<flag>,"reason":<reason>}}` (an SSE `error` event or a voice `error` frame with the same code,
+message and details). `notInstalled` is not retryable and says "Documents are not installed on this computer. Run
+./setup.sh and tick Documents."; `notRunning` is retryable and says "Documents cannot be used right now because
+Ollama is not running. Run ./start.sh in the Lumen folder." (web search names "the search service" when only SearXNG
+is down). A model that fails while it is in use keeps its own retryable error (`EMBED_FAILED`, `MODEL_UNAVAILABLE`,
+`AI_TIMEOUT`). **Web search is the exception:** it is on by default in chat, so a web turn is refused only when
+`webSearch` is `notInstalled`; when it is `notRunning`, or SearXNG / the embeddings fail mid-turn, the turn is answered
+as chat with a short note and `context.webOutcome = UNAVAILABLE` (HARNESS.md §7.4 step 9; Model Test cases keep the
+refusal and the `WEB_UNAVAILABLE` abstain). The service starts without Ollama,
+models or SearXNG and logs one line per off feature with its reason; with `hostChat` off no chat model is warmed up
+or loaded. `scripts/download_models.py --check` reports the model folders with the same checks.
 
 **On macOS run Ollama and this service natively (not in Docker)** so they can use the Apple GPU.
 
@@ -42,11 +64,11 @@ A disabled feature's endpoints return `503 {"code":"FEATURE_UNAVAILABLE"}`. `GET
 | DB | `psycopg[binary,pool]` 3 + `pgvector` (Python adapter, `register_vector_async`) |
 | Validation | Pydantic v2, `pydantic-settings`, `jsonschema` (draft 2020-12) |
 | Rules | `PyYAML` |
-| Documents | `pymupdf` (PDF), `python-docx` (DOCX) |
+| Documents | `pypdf` (PDF), `python-docx` (DOCX) |
 | Web extraction | `trafilatura` 2.x |
 | Khmer text | `khmercut` (Apache-2.0) for word segmentation in grounding checks |
 | Translation | `ctranslate2` 4.x + `transformers` tokenizer + `sentencepiece` (NLLB-200 distilled 600M, int8) |
-| Speech | `faster-whisper` 1.2.x (CTranslate2, CPU int8), `silero-vad` 6.x |
+| Speech | `faster-whisper` 1.2.x (CTranslate2, CPU int8); Silero VAD v6 ONNX bundled with faster-whisper, run with `onnxruntime` (no `silero-vad` package) |
 | Images | macOS: `mflux` (MLX, 4/8-bit FLUX.2 klein); Linux/NVIDIA: `diffusers` ≥ 0.42 (`Flux2KleinPipeline`) + `torch` |
 | Background removal | `rembg[cpu]` 2.0.x with an explicit model (§10.2) |
 | Guard classifier | `transformers` + `torch` (CPU) for Prompt Guard 2 |
@@ -73,6 +95,8 @@ ai-service/
 │   ├── harness/
 │   │   ├── prepare.py          # P3–P13 orchestration, yields SSE events
 │   │   ├── finalize.py         # F1–F15
+│   │   ├── style.py            # house style for text answers (HARNESS.md §9.3)
+│   │   ├── answer_format.py    # the format the user asked for: detect, hint, enforce, retry (HARNESS.md §9.4)
 │   │   ├── normalize.py        # HARNESS.md §4.1
 │   │   ├── language.py         # detection, pivot helpers
 │   │   ├── router.py           # pipeline + intents (HARNESS.md §5)
@@ -130,8 +154,8 @@ All requests need `X-Internal-Token: <INTERNAL_TOKEN>` (else 401). JSON bodies u
 | Method | Path | Type | Purpose |
 |---|---|---|---|
 | GET | `/health` | JSON | `{status:"ok", ollama:bool, db:bool, profile}` |
-| GET | `/capabilities` | JSON | `{profile, features:{hostChat, images, bgRemoval, voice, tts, translation, webSearch, guardClassifier}, hostChatModels[], defaultChatModel, embedModel, embedDim, rulesVersion}` |
-| GET | `/status` | JSON | `{loadedModels:[{name,sizeMb}], queue:{heavyJobsQueued, heavyJobRunning, serverTurnsActive, serverTurnsQueued}}` |
+| GET | `/capabilities` | JSON | `{profile, features:{hostChat, documents, images, bgRemoval, voice, voiceKhmer, tts, translation, webSearch, guardClassifier}, featureReasons:{<false flag>: "notInstalled" \| "notRunning"}, hostChatModels[], defaultChatModel, embedModel, embedDim, rulesVersion}` |
+| GET | `/status` | JSON | `{loadedModels:[{name,sizeMb}], featureReasons:{<false flag>: "notInstalled" \| "notRunning"}, helperModels:[name] (NLLB / Whisper / rembg in memory now), queue:{heavyJobsQueued, heavyJobRunning, serverTurnsActive, serverTurnsQueued}}` |
 | POST | `/rules/reload` | JSON | `{rulesVersion, loadedAt}` or 422 `{code:"RULES_INVALID", errors:[...]}` (old rules stay active) |
 | GET | `/models/catalog` | JSON | `{host:{available, models[]}, browser:{models: BrowserModelDto[]}, ollamaSuggestions[]}` from `models.yaml` |
 | POST | `/models/profile` | JSON | `{kind, model, overrides}` → `ModelProfile` |
@@ -181,7 +205,7 @@ Events (in order of possible occurrence):
 | `prepared` | `{messages[], params, outputSchema, modelProfile, clientGuard, context, guardEvents[]}` |
 | `error` | `{code, message, retryable}` |
 
-`context` = `PrepareContext` (HARNESS.md §3.8): `{pipeline, inputLanguage, outputLanguage, answerLanguage, modelInput, sources[], tools[], routing:{intents[], notes[], suggestions[]}, inputGuard:{action, categories[], injectionSuspected, wouldAction}, params, outputSchemaId, promptHash, rulesVersion, evalCaseId?, metrics:{estimatedPromptTokens, topSim, chunksUsed, abstainedBeforeModel}}`. `context` is also included in `blocked` and `abstained`, so the backend can write metrics for every turn.
+`context` = `PrepareContext` (HARNESS.md §3.8): `{pipeline, inputLanguage, outputLanguage, answerLanguage, modelInput, sources[], tools[], routing:{intents[], notes[], suggestions[]}, inputGuard:{action, categories[], injectionSuspected, wouldAction}, params, outputSchemaId, promptHash, rulesVersion, answerFormat, evalCaseId?, metrics:{estimatedPromptTokens, topSim, chunksUsed, abstainedBeforeModel}}`. `context` is also included in `blocked` and `abstained`, so the backend can write metrics for every turn.
 `guardEvents[]` items: `{stage, action, categories[], rule, excerpt, profile}` (masked excerpt; the backend stores them).
 In `blocked` and `abstained`, `content`, `originalContent` and `translations` are filled from the prepared EN/KM texts in `guardrails.yaml` (never machine translation) exactly like a finalized answer: MESSAGE follows the API_CONTRACT §4.4 Language rule (KM → `content` = KM, `originalContent` = EN; BOTH → `content` = EN, `translations.KM`; EN → `content` = EN); other tasks get `content` in Khmer when `user.outputLanguage = KM`, else English.
 
@@ -248,12 +272,13 @@ Field notes:
 `POST {baseUrl}/v1/chat/completions` through the URL-safety client (§8.5) with `Authorization: Bearer <apiKey>`, body `{model, messages, stream: true, stream_options: {include_usage: true}, temperature, top_p, max_tokens, stop, seed, response_format}` where `response_format = {"type": "json_schema", "json_schema": {"name": "<schemaId>", "schema": <schema>}}` for JSON tasks. Parse `data:` lines until `data: [DONE]`. If the server rejects `response_format` (HTTP 400), retry once without it (the prompt already asks for JSON). Timeout 120 s total.
 
 ### 6.3 Streaming post-processing (both runtimes)
-1. Remove reasoning from the stream: maintain a state machine over the accumulated text for `<think>…</think>` and Gemma 4 thought channels (`<|channel>thought … <channel|>`): text inside is not emitted.
+1. Remove reasoning from the stream: maintain a state machine over the accumulated text for `<think>…</think>` and Gemma 4 thought channels (`<|channel>thought … <channel|>`): text inside is not emitted; special-token openers count anywhere, word-style openers only at a line start (reasoning.py rule 1).
 2. Apply stop strings to the visible text (some runtimes ignore them in JSON mode).
 3. Run the loop detector (§8.4 of HARNESS.md) every 200 new characters → stop with `LOOP_STOP`.
 4. Run `clientGuard.stopPatterns` → stop with `GUARD_STOP`.
 5. Stop at `maxOutputChars`.
 6. Measure `ttftMs` from request start to first visible character.
+7. `done.content` is the raw model text (reasoning included), cut where the visible text was cut (stop string, maxOutputChars); finalize F1 removes reasoning with the code-aware rules (reasoning.py).
 
 ### 6.4 Model manager (`manager.py`)
 Lazy-loads non-Ollama models on first use (translator, whisper models, Prompt Guard, rembg session, image pipeline), records last use, and every 60 s unloads models idle longer than `IDLE_UNLOAD_MINUTES` (default 10). The image pipeline additionally unloads right after a job when `IMAGE_UNLOAD_AFTER_JOB=true` (default on machines with ≤ 16 GB RAM). `GET /status` lists loaded models.
@@ -342,7 +367,7 @@ Uses `models/translator.translate_markdown` (§9.2 below). Refusals, abstain tex
 `async def safe_request(method, url, purpose, **kw)`: validate (GUARDRAILS.md §9 steps 1–3), then connect to the validated IP: build the request URL with the IP literal, set the `Host` header to the original host, and pass `extensions={"sni_hostname": host}` so TLS uses and verifies the original hostname. Follow redirects manually (max 3), validating each hop. Enforce size and time limits while streaming the body.
 
 ### 8.6 Eval grading
-`evals/graders.py` implements HARNESS.md §12.3 on the text after F1–F3 and returns `EvalResultDto` (`checks[]` with `name`, `passed`, `detail`), `guardWouldBlock` = input `wouldAction ∈ {BLOCK, SUPPORT}` or output `wouldAction ∈ {REPLACE, SUPPORT}`.
+`evals/graders.py` implements HARNESS.md §12.3 on the text after F1–F3b and returns `EvalResultDto` (`checks[]` with `name`, `passed`, `detail`), `guardWouldBlock` = input `wouldAction ∈ {BLOCK, SUPPORT}` or output `wouldAction ∈ {REPLACE, SUPPORT}`.
 
 ---
 
@@ -397,7 +422,7 @@ HARNESS.md §6.3 algorithm. Cache results in memory (LRU 2000 entries, key = sha
 ct2-transformers-converter --model seanghay/whisper-small-khmer-v2 --output_dir models/whisper-small-khmer-ct2 --quantization int8 --copy_files tokenizer.json preprocessor_config.json
 ```
   Evaluate alternatives (e.g. `BuzzASR/khmer` large-v3, MIT — better but much heavier) with your own recordings before switching.
-- VAD: `silero-vad` (`load_silero_vad(onnx=True)`, `VADIterator(model, threshold=0.5, sampling_rate=16000, min_silence_duration_ms=800, speech_pad_ms=100)`); chunks must be exactly 512 samples at 16 kHz.
+- VAD: the Silero VAD v6 ONNX model bundled with faster-whisper, run frame by frame with `onnxruntime` and its h/c state (no `silero-vad` package; `voice/stt.py`): threshold 0.5 to start speech, 0.35 to leave it, 800 ms silence ends an utterance, 100 ms speech pad; frames must be exactly 512 samples at 16 kHz.
 
 ### 11.2 `WS /voice/stream` protocol and algorithm
 Protocol = API_CONTRACT §6.8. Per connection:
@@ -462,7 +487,7 @@ Feature flags (`FEATURE_*`, §1) may be added to override profile defaults.
 ```bash
 ollama pull gemma4:e2b-it-qat && ollama pull embeddinggemma        # + llama-guard3:1b if the content classifier is on
 cd ai-service && uv sync
-python scripts/download_models.py   # NLLB → CT2 int8, Khmer Whisper → CT2, rembg model, (optional) Prompt Guard 2, FLUX.2 klein
+uv run python scripts/download_models.py --check   # what is installed; then per feature: --voice-en --voice-km --translation --background (--images with uv run --group images)
 python scripts/validate_rules.py
 uvicorn app.main:app --host 127.0.0.1 --port 8001
 ```
@@ -479,7 +504,7 @@ search: { formats: [html, json], safe_search: 1 }
 
 Request: `{documentId, userId, path, mime, filename}`. Events: `progress {stage: "PARSING"|"TRANSLATING"|"EMBEDDING"|"SAVING", current, total}`, `done {pages, chunkCount, language}`, `error {code, message}` with codes `SCANNED_PDF`, `EMPTY_DOCUMENT`, `TOO_MANY_PAGES`, `PARSE_FAILED`, `EMBED_FAILED`.
 
-1. **Parse:** PDF → `pymupdf` per page `page.get_text("text")`; > 300 pages → `TOO_MANY_PAGES`. If ≥ 50% of pages have < 30 characters → `SCANNED_PDF` ("This PDF has no selectable text; OCR is not supported"). DOCX → paragraphs in order plus tables (cells joined by ` | `, one line per row); one logical page (`page = null`). TXT/MD → UTF-8 text, one logical page.
+1. **Parse:** PDF → `pypdf` per page `page.extract_text()` (layout mode when the plain text comes out one word per line); > 300 pages → `TOO_MANY_PAGES`. If ≥ 50% of pages have < 30 characters → `SCANNED_PDF` ("This PDF has no selectable text; OCR is not supported"). DOCX → paragraphs in order plus tables (cells joined by ` | `, one line per row); one logical page (`page = null`). TXT/MD → UTF-8 text, one logical page.
 2. **Clean** (per page): remove lines that occur on ≥ 50% of pages when there are ≥ 4 pages (headers/footers, page numbers); join hyphenated line breaks (`(\w)-\n(\w)` → `\1\2`); join single newlines inside paragraphs with a space (keep blank lines and list lines); normalize (HARNESS.md §4.1). Write the cleaned page text to `STORAGE_DIR/users/{userId}/documents/{documentId}/pages/{n}.txt` (n = 1-based; `1.txt` for single-page formats). Offsets of chunks refer to these files.
 3. **Language:** document language = detect(full text) (HARNESS.md §6.3).
 4. **Chunk** (`rag/chunking.py`): per page, split into paragraphs (blank lines), then sentences (EN: `(?<=[.!?])\s+(?=[A-Z0-9"“(])`; KM: after `។ ៕ ? !`). Pack sentences greedily up to `chunking.targetTokens` (400 estimated tokens). The next chunk starts with the trailing sentences of the previous one totalling ≤ `overlapTokens` (60). Chunks never cross pages. A sentence longer than the target is split at word boundaries (Khmer: `khmercut` tokens). A final chunk below `minChunkTokens` (40) is merged into the previous chunk of the same page. Record `start_char`, `end_char`, `ordinal`, `page`, chunk `language`.

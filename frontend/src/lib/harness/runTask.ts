@@ -1,4 +1,4 @@
-import { api, ApiError } from "@/lib/api";
+import { api, ApiError, refusalOf, retryableRefusal } from "@/lib/api";
 import { providerRegistry } from "@/lib/providers/registry";
 import { describeProviderError, type ClientModelProvider, type GenerateDone } from "@/lib/providers/types";
 import { postSse } from "@/lib/sse";
@@ -22,7 +22,7 @@ import { createClientGuard, stripReasoning } from "./clientGuard";
  */
 export type TaskOutcome =
   | { ok: true; result: TurnResult }
-  | { ok: false; code: string; message: string; retryable: boolean };
+  | { ok: false; code: string; message: string; retryable: boolean; feature?: string; reason?: string };
 
 export type TaskProgress = { stage?: string; modelProgress?: number };
 
@@ -61,7 +61,7 @@ export async function runTask(
           return { ok: false, code: "CANCELLED", message: "", retryable: true };
         case "error": {
           const e = data as ErrorEvent;
-          return { ok: false, code: e.code, message: e.message, retryable: e.retryable };
+          return { ok: false, code: e.code, message: e.message, retryable: e.retryable, ...refusalOf(e.details) };
         }
         case "prepared": {
           const prep = data as PreparedEvent;
@@ -74,7 +74,10 @@ export async function runTask(
     return { ok: false, code: "STREAM_INTERRUPTED", message: "", retryable: true };
   } catch (e) {
     if (turnId) await api.post(`/api/harness/turns/${turnId}/cancel`, { reason: "USER" }).catch(() => undefined);
-    if (e instanceof ApiError) return { ok: false, code: e.code, message: e.message, retryable: e.status >= 500 };
+    if (e instanceof ApiError) {
+      const refusal = refusalOf(e.details);
+      return { ok: false, code: e.code, message: e.message, retryable: e.status >= 500 && retryableRefusal(e.code, refusal.reason), ...refusal };
+    }
     if (e instanceof DOMException && e.name === "AbortError") return { ok: false, code: "CANCELLED", message: "", retryable: true };
     return { ok: false, code: "STREAM_INTERRUPTED", message: "", retryable: true };
   }

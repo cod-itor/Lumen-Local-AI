@@ -3,6 +3,7 @@
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { Fragment, useEffect, useState } from "react";
 import { useMessages } from "@/i18n/provider";
+import { DUR } from "@/lib/motion";
 
 /** Animated "Thinking…" indicator: three bouncing dots + shimmering label. */
 export function ThinkingIndicator() {
@@ -47,7 +48,7 @@ export function StreamedText({ text, wordMs = 45 }: { text: string; wordMs?: num
               className="inline-block"
               initial={{ opacity: 0, y: 3 }}
               animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.22 }}
+              transition={{ duration: DUR.base }}
             >
               {w}
             </motion.span>{" "}
@@ -83,7 +84,7 @@ export function PreviewReply({
     <div className="min-h-6">
       <AnimatePresence mode="wait" initial={false}>
         {thinking ? (
-          <motion.div key="thinking" exit={{ opacity: 0, y: -4 }} transition={{ duration: 0.15 }}>
+          <motion.div key="thinking" exit={{ opacity: 0, y: -4 }} transition={{ duration: DUR.fast }}>
             <ThinkingIndicator />
           </motion.div>
         ) : (

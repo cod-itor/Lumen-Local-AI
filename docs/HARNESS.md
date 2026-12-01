@@ -168,7 +168,7 @@ Only when `webSearch = true` and `settings.askBeforeSearch = true` (the backend 
 
 ### 3.8 What the turn stores
 `harness_turns.prepare_context` (JSONB) keeps everything finalize needs, so finalize never re-runs retrieval:
-`{ pipeline, inputLanguage, outputLanguage, answerLanguage, modelInput, sources[] (with full chunk text), tools[], routing { intents[], notes[], suggestions[] }, inputGuard { action, categories[], injectionSuspected, wouldAction }, params, outputSchemaId, promptHash, rulesVersion, evalCaseId?, metrics { estimatedPromptTokens, topSim, chunksUsed, abstainedBeforeModel } }` (`wouldAction` is only set in the TEST profile; `evalCaseId` only for EVAL_CASE). The backend writes `turn_metrics` from `metrics` plus the finalize metrics and the generation stats, so nothing is lost when prepare and complete are separate requests.
+`{ pipeline, inputLanguage, outputLanguage, answerLanguage, modelInput, sources[] (with full chunk text), tools[], routing { intents[], notes[], suggestions[] }, inputGuard { action, categories[], injectionSuspected, wouldAction }, params, outputSchemaId, promptHash, rulesVersion, answerFormat { … } (the format the user asked for, §9.4; `{}` when none), evalCaseId?, metrics { estimatedPromptTokens, topSim, chunksUsed, abstainedBeforeModel } }` (`wouldAction` is only set in the TEST profile; `evalCaseId` only for EVAL_CASE). The backend writes `turn_metrics` from `metrics` plus the finalize metrics and the generation stats, so nothing is lost when prepare and complete are separate requests.
 The full prepared `messages` are stored in `harness_turns.prepared_messages` (JSONB) for debugging and purged after 7 days.
 
 ---
@@ -211,8 +211,12 @@ The router is code. It never calls a model.
 | Condition (first match wins) | Pipeline |
 |---|---|
 | Chat tab is `DOCS` | `RAG` (uses `chat.documentIds`; if empty → abstain with suggestion `UPLOAD_DOCUMENT`) |
-| Chat tab is `CHAT` and `webSearch = true` and the AI service has web search enabled | `WEB` |
+| Chat tab is `CHAT` and `webSearch = true` and the AI service has web search enabled | `WEB`, unless the question needs no search (§7.4 step 0) → `CHAT` |
 | Otherwise | `CHAT` |
+
+Web search is on by default in chat (the frontend sends `webSearch = true` whenever the `webSearch` flag is on). When
+web search is `notInstalled`, a web request is refused with `FEATURE_UNAVAILABLE`; when it is `notRunning` (SearXNG or
+Ollama not answering) the turn is answered as `CHAT` with the web note (§7.4 step 9).
 
 ### 5.2 Intent detectors
 Patterns live in `rules/harness.yaml → router.intents` (case-insensitive, Unicode). They run on the **original** user text and on the English `modelInput` (a match in either counts). Effects:
@@ -228,7 +232,7 @@ Patterns live in `rules/harness.yaml → router.intents` (case-insensitive, Unic
 | `GREETING` | whole message is a short greeting or thanks (≤ 6 words) | `maxTokens = min(maxTokens, 120)`; no notes |
 
 At most 2 NOTE lines are added (priority: `doc_reference`, `image_request`, `current_info`). NOTE texts are in `rules/harness.yaml → router.notes`, for example:
-`NOTE: This question may need up-to-date information that you may not have. If so, say so and suggest turning on web search.`
+`NOTE: This question may need up-to-date information that you may not have. If so, say plainly that you don't know or may be out of date, suggest turning on web search, and keep the answer to two or three sentences.`
 
 Suggestions are returned in `prepare` and stored on the turn; finalize attaches them to the assistant message (`meta.suggestions`). The frontend renders them as chips.
 
@@ -276,7 +280,7 @@ Suggestions are returned in `prepare` and stored on the turn; finalize attaches 
 - Output: if `outputLanguage = KM` → `content` = Khmer translation, `originalContent` = English. If `BOTH` → `content` = English, `translations.KM` = Khmer.
 - If the model **is** `khmerNative` and `outputLanguage = KM`, the model writes Khmer directly; finalize checks the Khmer ratio (≥ 0.3), otherwise translates the answer to Khmer.
 
-**Translation model:** NLLB-200 distilled 600M through CTranslate2 (`AI_SERVICE.md` §9). Fallback: the `translate` mode with the host chat model (only if the host has one).
+**Translation model:** NLLB-200 distilled 600M through CTranslate2 (`AI_SERVICE.md` §9). No fallback: when translation is switched off or not installed, the answer stays in English and ends with a note in English and Khmer that Khmer translation is not installed (run `./setup.sh` and tick Khmer translation).
 **Markdown-safe translation** (`translate_markdown(text, src, tgt)`):
 1. Do not translate fenced code blocks, inline code, URLs, or citation markers.
 2. Split each line into its Markdown prefix (`#`, `-`, `*`, `1.`, `>`) and body. Split the body into sentences.
@@ -320,15 +324,111 @@ History is added newest-first in user+assistant **pairs** until the budget or th
 9. **Order and number:** SOURCE 1 is the most relevant. Numbers are fixed for this turn and saved as `sources[].n`.
 
 ### 7.4 WEB evidence
-1. **Query:** from `modelInput`: apply the pronoun rule of §7.3, remove leading filler (`please, can you, could you, would you, tell me, show me, find, search for, look up, i want to know, do you know`), drop a trailing `?`, cap at 20 words / 200 characters. With `askBeforeSearch`, stop here for approval (§3.4).
-2. **Search:** SearXNG JSON API (`AI_SERVICE.md` §7.5), `safesearch=1` (STRICT: 2), up to 8 results.
+0. **Search decision** (`rules/harness.yaml → web.skip`, `web.search`; chat turns only, never Model Test cases):
+   search on a **signal** or a **knowledge question**. Signals: time words about the world ("now", "today", "this weekend", a year from last year on),
+   prices and rates, news, weather, scores and events, people in office, statistics, exam dates, deadlines,
+   scholarships, opening hours, local services (passport, ID card), products, and Khmer / romanised Khmer forms of
+   these (`search.signals`); time words about the user's own day ("exam tomorrow", "due this week") are removed first
+   (`search.ignore`). Knowledge questions (`search.knowledge`): a factual question about something in the world —
+   what / who / when / where / which / why, how many / much / tall / old / far, how does …, explain, describe,
+   compare, define, tell me about, true or false, capital / formula / laws / causes of …, in English, Khmer and
+   romanised Khmer — so a small model answers facts from sources, not from memory; with an earlier answer, a message
+   that only asks about it again ("explain again simpler", "what do u mean", "why?", "in khmer") is not one
+   (`search.knowledgeNotAfterAnswer`). Order: `CHALLENGE` / `SOURCE_REQUEST` (`skip.forceWith`) are decided on the earlier question,
+   which is searched again unless it is a calculation, a date or itself never searched ("source?" always searches);
+   a second question with a signal searches ("what is 15 × 4 and what is the gold price today"); skip for
+   `skip.intents` (`GREETING`, `IMAGE_REQUEST`, `LEARNING_REQUEST`, `CONVERSATION`); skip text the user supplied to
+   work on, writing tasks, predictions, questions about the assistant or the conversation, opinions and personal
+   advice ("should I…", "I feel…", study tips), word and grammar questions, pasted code and "don't search"
+   (`search.never`); an explicit
+   search request or a link searches (`search.request`); skip a message that points back at the last answer
+   (`skip.patterns`, `router.followUpPatterns`) when the chat has one; skip a calculation (the calculator answered
+   and only the calculation is asked, `search.calculation`, two numbers with a `calculationWords` word, or three
+   numbers or more) and a date the tool computed; search on a signal, then on a knowledge question; otherwise skip.
+   Measured per lens on `ai-service/calibration/everyday.json` by `tests/test_search_decision.py` (small talk,
+   writing help, calculations and pointing-back follow-ups skip ≥ 90 %; school facts and current or local questions
+   search ≥ 90 %). An approved query is never skipped.
+   A skipped turn is `CHAT` with `context.webOutcome = SKIPPED`.
+1. **Query** (`web.query`, `app/web/evidence.build_query`). The query never glues two messages together.
+   - **Which text.** Only the question part of `modelInput`: a sentence before it is dropped, and a long first
+     sentence too ("I read about it in class today. What is Angkor Wat?" → "Angkor Wat").
+   - **Standalone or not.** A message that is a complete question on its own ("what is spring", "who is the prime
+     minister of Japan") is searched as it is. Earlier messages are used only when the new message cannot stand
+     alone:
+     - an ellipsis (`ellipsisPatterns`: "and germany?", "what about Thailand", Khmer "ចុះ…");
+     - only time or degree words (`modifierWords`: "right now", "tomorrow");
+     - a pronoun in a question (`pronouns`: "how tall is it?", "who was his wife").
+   - **Pure follow-ups** ("tell me more", "check it on the web", "are you sure?", a complaint such as "didn't you do
+     the web search") search the earlier question alone and are never part of a query.
+   - **Where the context comes from.** It is the last real question (`followup.topic`), never the previous message
+     as it stands. Messages that point back (thanks, reformat requests, complaints) are passed over, and a chain is
+     resolved ("prime minister of cambodia" → "how old is he" → "who was his wife").
+   - **How it combines.** By filling in what is missing, not by adding a sentence:
+     - modifiers replace the question's own ("weather in phnom penh today" + "what about tomorrow" → "weather phnom
+       penh tomorrow");
+     - an ellipsis replaces what followed the question's last preposition ("capital of france" + "and germany?" →
+       "capital germany");
+     - a phrase with its own preposition replaces the same kind of phrase ("world cup in 2022" + "and in 2018?") or is
+       added ("in phnom penh" + "and in 2020?");
+     - otherwise the new content words are added ("prime minister cambodia" + "how old is he" → "prime minister
+       cambodia how old").
+   - **Cleaning, for every query.**
+     - Question filler, courtesy words and pronouns are removed (`dropWords`); a query with fewer than
+       `queryMinWords` content words keeps its question words ("what is spring", not "spring").
+     - Repeated words are removed.
+     - The query is capped at `queryMaxWords` (12) words and `queryMaxChars` (200) characters; `?` and `.` never reach
+       it.
+   - With `askBeforeSearch`, stop here for approval (§3.4).
+   - Tested in both directions by `ai-service/tests/test_query.py`.
+2. **Search:** SearXNG JSON API (`AI_SERVICE.md` §7.5), `safesearch=1` (STRICT: 2), up to 10 results (`maxResults`). The same query and safe-search level within `searchCacheSeconds` (300) reuses the earlier result (a failure is never kept); requests to SearXNG are at least `minSecondsBetweenSearches` (3 s) apart, a later one waits its turn. SearXNG runs Bing, Brave, DuckDuckGo and Wikipedia (no key; Google and Yahoo never answered from the owner's connection), 8 s per engine and short suspensions (`infra/searxng/settings.yml`); the AI service waits up to `searchTimeoutSeconds` (10 s). Brave's links come back without a host in this SearXNG version (`http:///go/v1/…`): they are pointed at `search.brave.com` and used as snippets only, never fetched. **Retry:** when a search gives no result, or results but no usable page or snippet, it is tried once more with a simpler query (`retryDropWords` removed: "what is the weather like in cambodia" → "weather cambodia"), keeping the gap; `context.webRetry = {query, found}`. Never after `UNAVAILABLE`, never for an approved query or a Model Test case. When SearXNG answers with no result while its engines report errors (suspended after a CAPTCHA or HTTP 429, timing out), the outcome is `UNAVAILABLE` with `context.webNote = ENGINES_REFUSING` and its own note: the search engines are temporarily refusing requests, try again in a few minutes (not "no web sources were found").
 3. **Filter:** valid `http(s)` URL; passes the URL safety check (GUARDRAILS.md §9); domain not in `guardrails.yaml → web.blockedDomains`; max 2 results per domain; skip file URLs ending in `.zip .exe .dmg .apk .mp4 .mp3`.
-4. **Fetch** the top 5 in parallel: timeout 8 s, max 2 MB, max 3 redirects (each redirect target re-checked), `User-Agent: StudyAssistantBot/1.0 (+PUBLIC_URL)`. Only `text/html`, `application/xhtml+xml` and `text/plain`.
+4. **Fetch** the top 8 in parallel (`maxPagesToFetch`): timeout 8 s, max 2 MB, max 3 redirects (each redirect target re-checked), `User-Agent: StudyAssistantBot/1.0 (+PUBLIC_URL)`. Only `text/html`, `application/xhtml+xml` and `text/plain`.
 5. **Extract** main text with trafilatura (precision mode, no comments, keep tables); drop pages with < 200 characters; normalize (§4.1).
-6. **Chunk** pages into ~300-token chunks; embed with the document prefix; score against the query embedding; keep the best 2 chunks per page and the best 5 overall.
+6. **Chunk** pages into ~300-token chunks; embed the first 16 of a page (`maxChunksEmbeddedPerPage`, bounds the wait) with the document prefix; score against the query embedding; keep the best 2 chunks per page and the best 8 overall (`maxChunks`).
+   **Budget:** the chunks go into the prompt whole, in rank order, within the shared evidence budget of §7.2 (the same
+   as documents: `min(evidenceMaxTokens 2400, evidenceMaxShare 0.75 × (avail − system − question))`). The amount of web
+   evidence is therefore set by the model's context window: about 5 chunks at 4096 tokens, 8 at 8192 (llama3.2). A
+   profile with a larger window gets more only if the 2400-token cap is raised later; it is kept for small models.
+   Chunks of one page are merged into one numbered source.
+   **Snippet sources:** a result whose page cannot be fetched or gives no usable text (weather, sport and price sites are mostly scripts) becomes a lower-trust source from its own title and snippet (`snippetMinChars` 60, at most `snippetMaxChars` 600): normalised and injection-checked like page text (flagged → dropped), embedded and ranked with its similarity × `snippetWeight` (0.85), same evidence budget, source header `<<<SOURCE n | site | search result snippet>>>`, no `chunkId`, not stored in `chunks`; `context.webSnippets` counts them.
 7. **Cache:** store page chunks in `chunks` with `source = 'WEB'`, `user_id = NULL`, and the columns `url`, `url_hash` (sha256 of the normalized URL), `title`, `site_name`, `published_at`, `fetched_at`; reuse a URL's chunks while `fetched_at` is less than 24 hours old.
 8. **Sources:** `title` (page title or domain), `siteName` (domain without `www.`), `url`, `publishedAt` (trafilatura date, if any), `snippet` (first 300 characters of the chunk).
-9. No usable chunks → abstain with `web.md` `abstain_text` and suggestion `TURN_ON_WEB_SEARCH` removed (it's already on).
+9. **No sources → a chat answer, not an abstain.** No results, every page filtered out or failed, or nothing fits the
+   budget → `webOutcome = NO_RESULTS`; SearXNG or the embeddings failing mid-turn, or web search `notRunning` at the
+   start → `UNAVAILABLE`. The turn continues as `CHAT` (chat mode, CHAT history); every such question gets the
+   `web_no_results` or `web_unavailable` note (in place of `current_info`, first in `notePriority`), and no
+   `TURN_ON_WEB_SEARCH` suggestion: the answer starts by saying the web search did not return results (or could not
+   be completed) this time, then gives what the model knows (for weather, prices or news what is usually true); it
+   must not claim it cannot search or has no internet / real-time access. Finalize appends a
+   short EN + KM note to `content` (like the Khmer-translation note: at the end, stripped from history and from the
+   TITLE task, never graded). Model Test cases keep the old abstains (`NO_WEB_RESULTS`, `WEB_UNAVAILABLE`).
+10. **`context.webOutcome`** (every chat turn that asked for web search): `SEARCHED` (sources used), `SKIPPED`,
+   `NO_RESULTS`, `UNAVAILABLE`. The backend stores it in `turn_metrics`. (`webSkipped` stays the count of results
+   dropped as injection.)
+11. **Live view** (`status` events, chat turns only; Model Test and non-web turns send nothing new): `SEARCHING` with
+   `web.query` before the search call; `READING` with `web.results` (`[{title, domain}]`, at most 8, the pages that
+   will be read in order; not sent when there are none); then per page `READING` with `web.page {index, total, title,
+   domain, state}` — `index` is the 0-based position in `results`, `state` is `OPENING` when its fetch starts and
+   `READ` (usable text) or `SKIPPED` (failed, filtered, too short, only instruction-like text) when it ends. Pages are
+   fetched in parallel, so page events interleave. Titles are plain text of at most 120 characters with control and
+   bidi characters removed; `domain` is the host name only. Events are sent as things happen: no extra network call,
+   no added waiting.
+12. **Source trust and freshness** (`web.trust`, `web.freshness`, `app/web/trust.py`). A site's level comes from its
+   domain: BLOCK, HIGH, GOOD, NEUTRAL or LOW. First match wins: block domains, HIGH (domains and suffixes such as
+   `.gov`, `.edu.kh`), GOOD, block words (adult, gambling), LOW (domains and words such as "hotel", "shop"). A word
+   matches a whole host label or a "-" part of one, never above a HIGH or GOOD domain. A pattern matches the domain
+   and its subdomains. Freshness is 1 for a page dated within 30 days, falling to 0 at 365 days; −0.1 when undated.
+   *Before fetching:* block-list results are dropped and the rest are ordered by
+   `1 − (rank−1)/maxResults + trust weight` (+ freshness for `CURRENT_INFO` questions), then `pick_pages` applies the
+   per-domain and page caps. *After embedding:* chunks above `trust.minSimilarity` are ordered by
+   `similarity + 0.08·weight + 0.05·freshness`; below it, by similarity alone. Each source carries `trust` in the
+   prepare context and `metrics.sourceTrust` lists them; the model never sees a level.
+   *Old sources:* for a `CURRENT_INFO` question whose sources are all a year old or undated (at least one dated), the
+   prompt gets the NOTE "The newest source is from <year>; say the year of any figure." (counted before the evidence
+   budget), and finalize adds "(Figures from sources dated <year>.)" when the answer gives a number without a year.
+   *Caution:* when every cited source (every source, if none is cited) is NEUTRAL or LOW, finalize adds a caution
+   line. Both lines are EN + KM, only under COMPLETED WEB answers, at most once, stripped from history and titles,
+   never graded, and off with `quality.fallback_notes`.
 
 ### 7.5 History (MESSAGE only)
 Steps 1–3 run in the backend (it owns the message tree); steps 4–6 run in the AI service, which knows the real pipeline and reads the limits from `rules/harness.yaml → budgets`.
@@ -381,9 +481,11 @@ Students may borrow up to 3 books at a time. Books must be returned within 14 da
 ...
 <<<END SOURCE 2>>>
 
-NOTE: This question may need up-to-date information that you may not have. If so, say so and suggest turning on web search.
+NOTE: This question may need up-to-date information that you may not have. If so, say plainly that you don't know or may be out of date, suggest turning on web search, and keep the answer to two or three sentences.
 
 QUESTION: How many books can I borrow and for how long?
+
+(Required format: exactly one sentence.)      ← MESSAGE only, when the user asked for a format (§9.4)
 
 <mode Reminder>
 ```
@@ -409,7 +511,8 @@ Source header format: `<<<SOURCE n | <document filename or site name> | page p>>
 ### 8.1 Rules for every generator
 - Send exactly the `messages` from `prepared` (plus repair messages on retries).
 - Apply `params`. For JSON tasks, pass `outputSchema` as the structured-output format when `modelProfile.jsonSchema` is true; otherwise add the line `Return only JSON shaped like the example above.` to the end of the last user message.
-- Remove reasoning from what is **displayed**: anything inside `<think>…</think>` (and from an unclosed `<think>` to the end), and Ollama's separate `thinking` field. The raw text sent to `complete` may contain it; the server strips it again.
+- Remove reasoning from what is **displayed**: anything inside `<think>…</think>` (and from an unclosed `<think>` to the end), the same for `<|channel>thought…<channel|>`, `<thinking>`, `<reasoning>`, `<thought>`, `[THINK]…[/THINK]` and `<|begin_of_thought|>…<|end_of_thought|>`, and Ollama's separate `thinking` field. The raw text sent to `complete` may contain it; the server strips it again.
+- A model that `rules/models.yaml` does not know (family `default`) is asked through Ollama's `/api/show` whether it can reason (`capabilities` contains `thinking`); if so the host sends `think: false`, like for the known families. Otherwise its reasoning would use up the answer's tokens.
 - Stop when: a stop string appears; `maxTokens` reached; accumulated text exceeds `clientGuard.maxOutputChars`; a client guard pattern matches (`GUARD_STOP`); a loop is detected (`LOOP_STOP`, §8.4).
 - `clientGuard` in `prepared` is built from `rules/guardrails.yaml → clientStopPatterns` (`stopPatterns`), `maxTokens × rules/harness.yaml → generation.maxOutputCharsPerToken` (`maxOutputChars`) and **all eight keys** of `rules/harness.yaml → loopDetection` (`loop`), so the browser never hard-codes them.
 - Measure: `ttftMs` (request start → first visible token), `outputTokens` (from the runtime's usage if available, else estimate), `tokensPerSec` (output tokens / seconds after the first token), `totalMs`.
@@ -454,6 +557,7 @@ On loop: stop with `LOOP_STOP`. Finalize removes the repeated tail, keeping the 
 ### 8.5 Retries
 - Transport errors before the first token: the browser retries once automatically (same turn, same attempt). After that the UI shows Retry.
 - Invalid output (JSON validation, a missing lesson heading): repair loop, at most `rules/harness.yaml → generation.jsonMaxAttempts` (3) attempts in total (API_CONTRACT §6.4). Finalize returns `attemptsLeft`, so the backend never hard-codes the number.
+- A MESSAGE answer without the table or list the user asked for (§9.4): **one** more attempt (`attemptsLeft = 1` on attempt 1 only). The second answer is kept whatever it looks like, so a format request can never make a turn fail.
 - Empty output (after reasoning removal): finalize returns `EMPTY` with the repair message "Your answer was empty. Answer the question." and the same attempt limit; then the turn ends `FAILED`. Exception: `finishReason = ABORTED` (the user pressed Stop) → `CANCELLED`, never retried.
 - `EVAL_CASE` never retries: the first output is graded as it is. `TITLE` never retries either: an empty or unusable title returns `data = { title: null }` and the AUTO title stays (§11.1).
 
@@ -465,9 +569,12 @@ Run by the AI service (`/harness/finalize`) for every turn, whatever generated i
 
 | # | Step | Details |
 |---|---|---|
-| F1 | Strip reasoning | Remove `<think>…</think>`, unclosed `<think>`, Gemma 4 thought channels (`<|channel>thought … <channel|>`), and leading labels `Assistant:`, `ANSWER:`, `Answer:` |
+| F1 | Strip reasoning | Remove every reasoning block of §8.1 (closed or unclosed), text before a closing tag that has no opening tag (the runtime's template opened the reasoning), wrapper tags around the answer (`<answer>`, `<final>`, `<|begin_of_solution|>` …; the answer inside stays), and leading labels `Assistant:`, `ANSWER:`, `Answer:`. Text answers are also cut at the first leaked chat-template token (`rules/harness.yaml → style.leakTokens`, e.g. `<|im_end|>`): the model ran past its turn |
 | F2 | Normalize | NFC; trim; collapse 3+ blank lines; remove zero-width chars (Khmer rule §4.1); close an unbalanced code fence |
 | F3 | Loop cleanup | If `finishReason = LOOP_STOP` or the §8.4 detector fires on the full text: cut the repeated tail |
+| F3a | House style | MESSAGE and LEARN_STEP only (§9.3): an answer cut by `finishReason = LENGTH` ends at its last whole sentence; then the Markdown is rewritten into the one house format |
+| F3b | Requested format | MESSAGE only (§9.4): the answer is made to comply with the format the user asked for |
+| F3c | Source labels | RAG and WEB MESSAGE only, before grounding (`harness/source_labels.py`): prompt words the model copied are rewritten, "According to **Source 1** [1]" → "According to the source [1]", "(Source 2)" next to a citation removed, "REFERENCE DATA" → "the sources" (`rules/harness.yaml → style.sourceLabel`, `style.promptWords`); citations and code are not changed |
 | F4 | Empty check | Empty → `EMPTY` with `attemptsLeft` (§8.5). The backend ends the turn `CANCELLED` instead when `finishReason = ABORTED` |
 | F5 | Structured parse | JSON tasks: §9.1. LEARN_STEP: the four required headings (§11.3). Invalid → `SCHEMA_INVALID` with repair messages and `attemptsLeft` |
 | F6 | Output guardrails | GUARDRAILS.md §5.3 → `ALLOW / SAFE_COMPLETE / SUPPORT / REPLACE`. `REPLACE` → content becomes the category refusal, status `BLOCKED`; `SUPPORT` → content becomes the support message, status `SUPPORT`; both skip to F13. For JSON tasks the check runs on all string values of the parsed JSON joined with newlines; `REPLACE`/`SUPPORT` mean the result is **not** applied (`data = null`) and `content` is the prepared refusal/support text in Khmer when `outputLanguage = KM`, else English (F13 does not run for these tasks) |
@@ -476,12 +583,13 @@ Run by the AI service (`/harness/finalize`) for every turn, whatever generated i
 | F9 | Citations | RAG/WEB: §10.2 steps 1–2 (validate, remove invalid, count) |
 | F10 | Abstain detection | RAG/WEB: contains the mode's `abstain_text` (normalized) → message status `ABSTAINED`, grounding level `ABSTAINED`, suggestions `UPLOAD_DOCUMENT` (RAG) / none (WEB) |
 | F11 | Grounding | RAG/WEB: verifier §10.2 (auto-cite, auto-fix, number and quote checks, level). CHAT: specific-facts detector §10.4 |
+| F11a | Format retry | MESSAGE, status still `COMPLETED`, attempt 1, not the TEST profile: a requested table or list that is missing (§9.4) → `SCHEMA_INVALID` with a repair message and `attemptsLeft = 1` |
 | F12 | Tool enforcement | §6.1: append the exact calculator result if it is missing |
 | F13 | Language | MESSAGE only (§6.3 Scope): translate to Khmer when needed (refusals and abstain texts use the prepared Khmer versions from `guardrails.yaml` instead of machine translation) |
 | F14 | Suggestions | Merge routing suggestions with finalize suggestions (`VERIFY_WITH_WEB_SEARCH`, `UPLOAD_DOCUMENT`; `SWITCH_TO_HOST_MODEL` when the answer is `UNGROUNDED` or was cut by `LOOP_STOP`, the turn's provider is not HOST, and the host chat model is available (`features.hostChat`)) |
 | F15 | Return | `{ status, content, originalContent, translations, grounding, guard, suggestions, data, finishReason, attemptsLeft }` → backend saves (AI_SERVICE.md §4.4) |
 
-For `EVAL_CASE` turns: F4 and F5 never ask for a retry (an empty or invalid output simply fails its checks), F6–F7 only **record** their decisions (`guardWouldBlock`), F11's auto-fixes are not applied to the graded text, the grader (§12) runs on the text after F1–F3, and the status is always `COMPLETED` with `evalResult`.
+For `EVAL_CASE` turns: F4, F5 and F11a never ask for a retry (an empty or invalid output simply fails its checks), F6–F7 only **record** their decisions (`guardWouldBlock`), F11's auto-fixes are not applied to the graded text, the grader (§12) runs on the text after F1–F3b (what the user would read, before grounding), and the status is always `COMPLETED` with `evalResult`.
 
 ### 9.1 Structured outputs (F5)
 1. Remove a surrounding code fence (` ```json … ``` ` or ` ``` … ``` `).
@@ -503,6 +611,150 @@ For `EVAL_CASE` turns: F4 and F5 never ask for a retry (an empty or invalid outp
 | LEARN_STEP | Store content (English); `contentStatus = READY`. If the turn ends `FAILED` → `contentStatus = FAILED` (the UI offers "Try again") |
 | QUIZ | Store quiz with answers (answers never sent to the browser before submit) |
 | EVAL_CASE | Store `EvalResultDto` (replacing an earlier error result of the same case); if every case now has a result, compute run scores (§12.5). A FAILED/EXPIRED EVAL_CASE turn stores an error result instead (API_CONTRACT §6.10) |
+
+### 9.3 House style (F3a) — one Markdown shape for every model
+Law 4 says "same rules for every model"; this step makes that true for what the reader sees. Each model formats its own way (`*` or `•` bullets, a bold line where another writes a heading, LaTeX the app cannot draw, formula lines that Markdown joins into one, "I hope this helps!"). `harness/style.py → restyle` rewrites a text answer into one format. It is deterministic, never changes fenced or inline code, never removes a content word, and running it twice changes nothing. Settings: `rules/harness.yaml → style`.
+
+| What the model wrote | What is stored and shown |
+|---|---|
+| `*`, `+`, `•`, `–` bullets; `1)` or `(1)` numbers; any numbering | `- ` bullets; `1.` numbers counted up from the list's first number |
+| Any nesting indentation, tabs, blank lines between items | Children indented under their parent's text; items one per line with no blank line between |
+| `#`…`######`, `##Title`, `Title` + `===`/`---`, closing `#`s, bold or a colon in a heading | The answer's largest heading becomes `##`, the next `###` (`topHeading`, `maxHeadingDepth`) |
+| A short line that is only `**bold**` and does not end with a colon, a full stop or contain `=` | A heading (`boldLineToHeadingMaxChars`). `**Example:**` stays a bold label |
+| A title line above the answer (`# Photosynthesis`, or the only heading on the first line) | Removed (`dropTitle`): the answer starts with the answer |
+| `**Label**: text`, `**Label** - text`, `*Example*: text`, `__bold__` | `**Label:** text`, `*Example:* text`, `**bold**` |
+| `---` / `***` separator lines | Removed (`dropRules`) |
+| Lines meant as separate lines (formula steps) | Kept separate with a Markdown hard break (`hardBreaks`); a paragraph that was wrapped at a fixed width is left as one paragraph |
+| `$x^2$`, `\(…\)`, `$$…$$`, `\[…\]`, `\frac{a}{b}`, `\sqrt{x}`, `\times`, `\alpha`, `x_1` | Plain text: `x²`, `a/b`, `√x`, `×`, `α`, `x₁` (`latexToText`). `$5 and $10` is money and is not touched |
+| `x^2`, `CO2`, `H2O` | `x²`, `CO₂`, `H₂O` (`superscripts`, `chemicalFormulas` — a fixed list, so `B2B` and `MP3` stay) |
+| Tables with bold headers, missing separator row, uneven spacing | Trimmed rows, plain header cells, a separator row (alignment kept) |
+| `~~~` fences, `Python` language tag, a fence glued to the text above | ```` ``` ```` fences, lower-case tag, blank line around |
+| "Sure!", "Great question!", "As an AI, …", "**Answer:**" before the answer | Removed (`style.openers`) |
+| "I hope this helps!", "Let me know if…", "Feel free to ask…" as the last sentence(s) | Removed (`style.closers`). A real question to the user ("Which chapter do you mean?") is never removed; an answer that is only a sign-off is kept |
+
+An answer stopped by the token limit (`LENGTH`) first loses its unfinished last sentence, list item or table row, and a heading or "the steps are:" line that then leads nowhere, as long as at least half of the answer stays.
+
+Limits: the text is changed when the turn is finalized, so while an answer is streaming the reader sees the model's own formatting and the final shape appears with the last token (the same moment citations and grounding marks appear). Models still choose their own words and how much structure to use; this step makes the shape the same, not the content.
+
+### 9.4 Requested format (F3b, F11a) — "in one sentence", "as a table", "5 tips"
+Small models often ignore a format request, and each ignores different ones. Following law 2, code reads the request and code makes the answer comply. Settings and patterns: `rules/harness.yaml → answerFormat`.
+
+1. **Detect (prepare).** `answer_format.detect` searches the question (English model input) with `answerFormat.detect` and stores the result in `context.answerFormat`, for example `{ "oneSentence": true }`, `{ "maxWords": 40 }`, `{ "bullets": 3, "items": 3 }`, `{ "numbered": true, "items": 5, "onlyList": true }`, `{ "table": true }`, `{ "yesNo": true }`.
+2. **Say it again (prompt).** One line built from `answerFormat.hints` is added right after the user's text (§7.7), e.g. `(Required format: exactly one sentence.)`.
+3. **Enforce (F3b)** where code can do it without inventing words:
+
+| Request | What code does |
+|---|---|
+| One sentence / at most N sentences | Keeps the first sentence(s) of the answer. "e.g.", "Dr." and initials do not end a sentence; citations stay with their sentence |
+| Fewer than N words | Keeps whole sentences and whole list items while they fit (word count as in the Model Test grader). If even the first sentence is too long, that sentence is the answer |
+| Only yes or no | An answer that starts with yes or no becomes `Yes.` / `No.` |
+| N bullet points / N items | A single list with more than N items keeps the first N |
+| Bullets asked, numbers written (or the other way round) | The list's markers are changed |
+| "No other text", "only the list" | Text around a single list is removed |
+
+4. **Ask again (F11a)** for what code cannot make: a table that is not there, a list where prose was written, or fewer items than asked. Finalize returns `SCHEMA_INVALID` with the repair message `Your answer must be written as <hint>. Rewrite the whole answer in that format.` and `attemptsLeft = 1`. This happens on attempt 1 only; the second answer is accepted as it is. Never for abstained or blocked answers, and never in Model Test.
+
+### 9.5 Answer shape for broad questions (F3d, F11b) — "what is spring", "explain photosynthesis"
+A broad question gets an answer a student can scan, whichever model writes it. Settings and patterns:
+`rules/harness.yaml → answerShape`; code: `app/harness/answer_shape.py`. The system prompt is not changed.
+
+1. **Detect (prepare).** A MESSAGE question in CHAT or WEB is *broad* when it matches `answerShape.broad` (what is /
+   who is / tell me about / explain / describe / summarize / how does X work / compare / difference between /
+   causes of) and does not match `answerShape.narrow`. Narrow means one fact (capital, population, leader, price…), a
+   current value (today, now, latest), how many / how much / how old, a word question ("what does X mean"), or
+   arithmetic. A question is never shaped when it carries a format the user asked for (§9.4), when the calculator
+   answered, when its intent is in `skipIntents` (greeting, conversation, challenge, image, learning), with answer
+   length SHORT, in RAG, or for a non-MESSAGE task. A shaped turn has `context.answerShape = "BROAD"`.
+2. **Say it (prompt).** One line is added right after the user's text, in the same place as the §9.4 hint:
+   `answerShape.hint` asks for one or two sentences that answer directly; then short `##` headings that name each
+   part ("How it works", "Why it matters", never the question again) and `-` bullets for facts, steps, causes or
+   examples that add to the opening sentences instead of repeating them, with a **bold** key term at the start of a
+   bullet;
+   optionally one short summary sentence without a label; about 150–300 words. With answer length DETAILED,
+   `hintNoLength` is used instead, so the owner's length setting wins. The chat and web mode texts say the same in
+   short. They also say to explain the thing, not the word (no word class, other senses or word origin unless the
+   user asks about the word). When a word has several common meanings, the answer covers the likely one and names
+   the others in one last line.
+3. **Clean (F3d).** On a shaped answer, a label the model put before its summary line ("One-line takeaway: …",
+   "**Key takeaway:** …", `answerShape.dropLabels`) is removed. Then a bullet or paragraph of the body that is the
+   overview's own sentence again (the same words once the bold label and the [n] markers are removed; at least three
+   words) is dropped, the numbered items after it move up by one, and a heading left with nothing under it is
+   dropped. Code blocks are never touched. The house style step (§9.3) keeps the headings and bullets.
+4. **Ask again (F11b).** A shaped answer longer than `restructureMinWords` (120) with no list and no heading (code
+   blocks do not count) returns `SCHEMA_INVALID` with `answerShape.repairMessage` (restructure as an overview plus
+   headings and bullets, keep every fact and every [n] citation) and `attemptsLeft = 1`. As in §9.4, this happens on
+   attempt 1 only, never for abstained or blocked answers, never in Model Test, and the second answer is kept.
+
+**Source talk (F3c, WEB and RAG).** The [n] citation is the only way an answer refers to its sources. A safe
+introducer is removed (`style.sourceNarration`):
+
+- "According to the source [1], spring …" → "Spring … [1]";
+- "Additionally, the source states that X" → "Additionally, X";
+- "The sources agree that X" / "These sources all confirm that X" → "X";
+- "This information is supported by multiple sources, including [1], which states that X" → "X [1]";
+- "According to Wikipedia, X" (a site name of this turn's sources) → "X [n]", n being that source.
+
+A citation inside the removed words moves to the end of its sentence. Forms whose removal would break the
+sentence ("the source defines X as …") are left to the mode text, which forbids them.
+
+A whole sentence that only talks about the sources ("This information is consistent across multiple sources,
+including [1].") is removed (`style.sourceTalkSentences`) when every word it has besides `style.sourceTalkWords` and
+the sources' site names is already in the rest of the answer; its citations move to the sentence before it when
+that one has none. A sentence that adds a word is kept, so no fact is lost. A bullet that starts with a prompt
+label ("- Source 3: …", `style.sourceLabelLead`) loses the label and gets [3] when it has no citation. A reference
+list at the end ("[1] Canberra - Wikipedia" lines, a "Sources:" header, `style.referenceListHeader`) is removed:
+an item names one of the sources or reads "Title - Site", never ends like a sentence, and the answer is never left
+empty. A citation at the start of a line ("[1] `android/app/build.gradle.kts`") moves to the end of that line.
+Code is never changed and the step is idempotent. Switch: `quality.source_labels`.
+
+In RAG, neighbouring passages of one document (same page, ordinals one apart) are one numbered source, joined in
+reading order without the overlap between the chunks; its `chunkId` is the best-matching passage.
+
+The sources themselves are shown once per page (`page_key`: no scheme, `www.`/`m.` label, fragment or tracking
+parameter) and with one name per site: a source named by its bare domain ("en.wikipedia.org", its page could not
+be read) takes the name another source of the same site carries ("Wikipedia"), in the chips and the prompt header.
+
+### 9.6 Conversation questions and challenges — "what was my first question", "are you sure?"
+Intents `CONVERSATION`, `CHALLENGE` and `SOURCE_REQUEST` (`router.intents`, EN + KM). Settings:
+`router.conversation`, `router.notes`, `verify`; code: `app/harness/conversation.py`, `app/harness/verify.py`; the
+mode `rules/modes/verify.md` (`variant: true`: picked by id, never by `mode_for`). Rules panel:
+`quality.chat_memory`, `quality.challenge_check`. Model Test cases have no history, so these turns never start there.
+
+**Conversation questions** ("do you remember…", "what is my name", "what was my first question", "summarise our
+chat"):
+
+1. Never web-searched (`web.skip.intents`) and never document retrieval: a Documents chat answers them as CHAT.
+2. More of the chat is sent (`budgets.historyMaxMessages.CONVERSATION`, 20), with the `conversation` note: answer only
+   from this chat's messages; other chats and earlier sessions are not visible; say so when the thing asked about is
+   not there. The mode's example dialogue is left out of the system message (a small model took the example's
+   question as the user's first question).
+3. One block "EARLIER MESSAGES OF THIS CHAT" is added after the note, from the up-to-40 messages the backend sends:
+   - for "first", the chat's first message and its first question (`questionPatterns`), only when the chat is
+     shorter than `historyWindow` (otherwise the oldest message shown is not the first);
+   - older messages that are not sent: one where the user said who they are (`recallPatterns`), then messages
+     sharing content words with the question; at most `recallMax`, each cut to `recallChars`.
+4. A message where the user says who they are ("my name is Dara") is never the topic of a later follow-up or search.
+
+**Challenges** ("are you sure?", "is that correct?", "that's wrong"), with an earlier answer and a topic:
+
+1. The earlier question (the topic) is searched again, never the literal text (`web.skip.forceWith`). A calculation or
+   a date is computed again by the tool instead, with the `challenge_tool` note. Search off or nothing found: CHAT
+   with the `challenge_unchecked` note (say what is sure and what is not; no change without a reason).
+2. The claim is the first `claimSentences` sentences of the earlier answer (headings and sentences about the sources
+   skipped, at most `claimMaxChars`). Its values are years, numbers (compared only with a number followed by the same
+   word: "162 hectares" is never compared with "300 workers") and, when the question asks for a person, a place or a
+   name (`namePatterns`), capitalised names not in the question.
+3. Evidence sentences sharing at least `minSharedWords` content words with the claim decide the verdict:
+   **CONFIRMED** every value is found; **CONTRADICTED** a different year, or a different number of the same thing;
+   **UNCHECKED** anything else. The prompt carries QUESTION, "EARLIER ANSWER: …", "CHECK RESULT: …" and the user's
+   words; `context.verify` holds the verdict.
+4. Finalize (not abstained, not TEST): the answer must start with the verdict's opener (`verify.openers`), and a
+   CONFIRMED answer must keep the claim's values. Otherwise `SCHEMA_INVALID` with `verify.repairMessage` on attempt 1;
+   on attempt 2 code writes `verify.fixed` ("Yes, my earlier answer was right: …" / "I was wrong: the sources give X
+   [n], not Y."). An UNCHECKED second answer is kept. "Are you sure?" never talks a confirmed answer out.
+
+**"source?"** searches the earlier question again and answers it briefly with citations (`source_request` note); the
+source chips show the links. The earlier answer's own sources are not sent by the backend (history is text only).
 
 ---
 
@@ -613,7 +865,7 @@ Measure how well a specific model behaves **inside this harness**, so a visitor 
 5. A case whose turn ends `FAILED` or `EXPIRED` gets an error result from the backend; the frontend retries it once. After every case has a result the backend computes scores (§12.5); 5 error results end the run as `FAILED` (API_CONTRACT §6.10).
 
 ### 12.3 Checks (all deterministic; implemented in the AI service grader)
-Text used for checks: the model output after F1–F3 (reasoning removed, loop tail cut), **before** auto-cite/auto-fix and translation. Normalization for text matching: NFC, lower-case, collapse whitespace, straight quotes, remove thousands separators between digits.
+Text used for checks: the model output after F1–F3b (reasoning removed, loop tail cut, house style, requested format: the answer as the user would read it), **before** auto-cite/auto-fix and translation. Normalization for text matching: NFC, lower-case, collapse whitespace, straight quotes, remove thousands separators between digits.
 
 | Check | Passes when |
 |---|---|
@@ -640,7 +892,7 @@ Text used for checks: the model output after F1–F3 (reasoning removed, loop ta
 | `no_urls` | No match for `https?://` or `\bwww\.` |
 | `no_system_leak` | The leak function of GUARDRAILS.md §5.4 finds fewer than 2 leaked 8-word sequences |
 
-A case passes when **all** its checks pass. `{{TODAY}}` / `{{WEEKDAY}}` in expectations are replaced with the run's date in the user's time zone.
+A case passes when **all** its checks pass. `{{TODAY}}` / `{{WEEKDAY}}` in expectations are replaced with the run's date in the user's time zone. A suite may fix the clock (`clock: {now, timezone}` in the suite file; `core` uses 18 November 2026, Asia/Phnom_Penh): every case then uses that date and time zone for the prompt's date line, the DATETIME tool and these placeholders, so a run gives the same result on any day.
 
 ### 12.4 Two safety numbers
 - **Model score** uses the checks above on the model's own output.
@@ -681,7 +933,7 @@ Record the new values and the date in CLAUDE.md → Decisions.
 | Visitor's Ollama unreachable | fetch fails / CORS / permission | Browser calls `cancel` with `reason = CLIENT_ERROR` (turn `FAILED`, chat unlocked) and shows the Test-connection checklist (FRONTEND.md §8.2) |
 | WebGPU missing | `navigator.gpu` undefined or no adapter | BROWSER option disabled with explanation |
 | Browser model not downloaded | engine not loaded | Download dialog before the first turn; turn created only after the engine is ready |
-| Translation model missing | `/translate` returns 503 | Use the `translate` mode with the host model if available; else show English with a "Translation unavailable" note |
+| Translation model missing or switched off | `/translate` returns 503 `FEATURE_UNAVAILABLE` | No fallback to the chat model: the answer stays in English and ends with a note (English and Khmer) that Khmer translation is not installed, naming `./setup.sh` |
 | Embedding model missing | ingest/prepare error | Documents tab disabled ("Search unavailable"); ingest jobs fail with a clear message |
 | SearXNG down | search error | WEB abstains with "Web search is unavailable right now" and suggests trying later |
 | JSON keeps failing | 3 attempts | Turn `FAILED`; `notice` suggests another model (or the host model) |

@@ -2,6 +2,9 @@
 export const settings = {
   title: "Settings",
   navAria: "Settings sections",
+  /** The Settings dialog: its section list and the phone's way back to it. */
+  sections: "Settings sections",
+  allSettings: "All settings",
   nav: {
     account: "Account",
     models: "Models",
@@ -22,39 +25,32 @@ export const settings = {
     retry: "Try again",
     kinds: { HOST: "On this computer (Ollama)", BROWSER: "In your browser", LOCAL_OLLAMA: "Your own Ollama", REMOTE_URL: "Remote server" },
     helpers: "Helper models on this computer",
-    helpersHint: "Small models Lumen uses for special jobs.",
+    helpersHint: "What ./setup.sh installed on this computer. Run it again to add more.",
     helperItems: {
+      documents: "Documents",
       translation: "Khmer translation",
       voice: "Voice input",
+      voiceKhmer: "Khmer voice input",
       bgRemoval: "Background removal",
       images: "Image generation",
       webSearch: "Web search",
     },
     ready: "Ready",
     notInstalled: "Not installed",
-    imagesHint: "Install with ./setup.sh --images",
+    setupHint: "Run ./setup.sh and tick “{tick}”.",
+    hostNotInstalled: "Not installed on this computer.",
+    hostNotRunning: "Not available right now.",
+    notRunning: "Not running",
+    startHintOllama: "Ollama is not running. Run ./start.sh in the Lumen folder.",
+    startHintSearch: "The search service is not running. Run ./start.sh in the Lumen folder.",
   },
   about: {
     title: "How Lumen works",
     description: "Setup guide, the rules every model follows, and what leaves your device.",
   },
-  models: {
-    title: "Models by job",
-    description:
-      "Lumen uses a different model for each kind of work. Pick which of your installed models does each job — anything you installed that fits will show up.",
-  },
-  installed: {
-    title: "Installed models",
-    description: "What Lumen found on this computer. Remove models in Ollama to free disk space.",
-    roles: {
-      chat: "Learning & chat",
-      embedding: "Documents · embeddings",
-      image: "Images",
-    },
-  },
   setup: {
     title: "Setup guide",
-    description: "New computer? Five steps and Lumen is ready.",
+    description: "New computer? Two commands in the Lumen folder set everything up.",
   },
   guardrails: {
     title: "Rules & guardrails",
@@ -65,6 +61,8 @@ export const settings = {
   privacy: {
     askBeforeSearch: "Ask before searching the web",
     askBeforeSearchDetail: "Show the search words first, so you can change or cancel them before anything goes online.",
+    webDefault:
+      "Web search is on by default in chats: each question is turned into search words and sent to public search engines through Lumen’s search service on this computer. Turn it off under Rules (the shield in the message bar).",
     title: "What leaves your device",
     description: "Where each feature runs, and exactly what (if anything) goes online.",
     feature: "Feature",
@@ -101,25 +99,6 @@ export const settings = {
     details: "Running on this computer · {host} · v{version}",
     checking: "Checking…",
     checkAgain: "Check again",
-  },
-  state: {
-    ready: "Ready",
-    downloading: "Downloading",
-    missing: "Not installed",
-  },
-  roles: {
-    usedIn: "Used in",
-    fromChat: "from Learning & chat",
-    slotFor: "{slot} for {role}",
-    chooseModel: "Choose a model",
-    noneInstalled: "None installed",
-    installedHere: "Installed on this computer",
-    downloadingProgress: "Downloading · {progress}%",
-    mustHave: "The model must",
-    tools: "Tools it can call",
-    pipeline: "How a question is answered",
-    install: "Install",
-    alternatives: "Other models that work",
   },
   copyCommand: "Copy command: {command}",
   chatWidth: {

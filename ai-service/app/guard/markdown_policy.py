@@ -51,6 +51,11 @@ def norm_url(url: str) -> str:
     return urlunsplit((scheme, netloc, path, p.query, ""))
 
 
+def code_ranges(text: str) -> list[tuple[int, int]]:
+    """(start, end) of every fenced block and inline code span, in order (the same rule as the policy itself)."""
+    return [m.span() for m in _FENCE.finditer(text)]
+
+
 def _split_code(text: str) -> list[tuple[bool, str]]:
     out: list[tuple[bool, str]] = []
     last = 0

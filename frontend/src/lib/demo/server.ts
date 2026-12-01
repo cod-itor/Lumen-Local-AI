@@ -18,6 +18,7 @@ import type {
   ProjectDto,
   ProviderDto,
   SettingsDto,
+  SentenceReport,
   SourceDto,
   TurnDto,
   TurnResult,
@@ -26,6 +27,7 @@ import type {
 import * as C from "./content";
 import { db, now, save, uid, type DemoDocument, type DemoEvalRun, type UserData } from "./db";
 import { extractText } from "./extract";
+import { rulesDto, rulesOffMeta, setDisabled } from "./rules";
 import { DEMO_ACCOUNT, DEMO_COOKIE } from "./mode";
 import { DemoHttpError, errorResponse, fail, json, sleep, sse, type Emit } from "./http";
 
@@ -254,6 +256,10 @@ on("PATCH", "/api/settings", ({ body }, u) => {
   return json(settingsOf(u));
 });
 
+// Rules panel (sample catalogue in ./rules.ts).
+on("GET", "/api/rules", (_c, u) => json(rulesDto(u)));
+on("PATCH", "/api/rules", ({ body }, u) => (setDisabled(u, body), save(), json(rulesDto(u))));
+
 // ---- chats, projects, messages -------------------------------------------------------------------------------------
 
 on("GET", "/api/chats", ({ q }, u) => {
@@ -433,7 +439,11 @@ on("GET", "/api/system/status", () =>
     backend: { version: "demo" },
     ai: {
       reachable: true, profile: "full",
-      features: { hostChat: true, images: true, bgRemoval: true, voice: true, tts: false, translation: true, webSearch: true, guardClassifier: false },
+      features: {
+        hostChat: true, documents: true, images: true, bgRemoval: true, voice: true, voiceKhmer: true, tts: false,
+        translation: true, webSearch: true, guardClassifier: false,
+      },
+      featureReasons: {},
       loadedModels: [{ name: "lumen-demo", sizeMb: 0 }],
       queue: { heavyJobsQueued: 0, heavyJobRunning: false },
     },
@@ -962,7 +972,12 @@ function messageTurn(u: UserData, req: HarnessTurnRequest, signal?: AbortSignal)
     await stage(emit, "ROUTING", 200, signal);
 
     if (chat.tab === "DOCS") return ragAnswer(u, chat, turn, userMessage, outputLanguage, emit, signal);
-    if (req.webSearch) {
+    const calc = C.calculate(q);
+    // Mirrors the harness: with web search on, a question that plainly needs no search is answered directly.
+    const noSearch = !!calc || /^\s*(?:hi|hello|hey|thanks|thank you|good (?:morning|afternoon|evening)|សួស្តី|អរគុណ)(?:\b|\s|[!.?]|$)/i.test(q);
+    // The Rules panel switch `quality.web_search` decides on the server, as the harness does.
+    const webRuleOff = (rulesOffMeta(u).rulesOff ?? []).includes("quality.web_search");
+    if (req.webSearch && !webRuleOff && !noSearch) {
       const query = C.words(q).slice(0, 8).join(" ") || q.slice(0, 80);
       if (u.settings.askBeforeSearch) {
         turn.status = "AWAITING_APPROVAL";
@@ -973,7 +988,6 @@ function messageTurn(u: UserData, req: HarnessTurnRequest, signal?: AbortSignal)
       return webTurn(u, chat, turn, userMessage, outputLanguage, query, emit, signal);
     }
 
-    const calc = C.calculate(q);
     if (calc) {
       emit("tools", [{ tool: "CALCULATOR", input: calc.input, output: calc.output }]);
       const text = `**${calc.input} = ${calc.output}**\n\nThe app calculated this exactly, so you can trust the number. Want me to show the steps?`;
@@ -985,7 +999,8 @@ function messageTurn(u: UserData, req: HarnessTurnRequest, signal?: AbortSignal)
     return generate(u, chat, turn, userMessage, outputLanguage, { text, km: a.km }, emit, signal, {
       pipeline: "CHAT",
       grounding: { level: "NOT_APPLICABLE", supportedRatio: 1, sentences: [], removedUrls: 0, removedCitations: 0, hasSpecificFacts: false },
-      suggestions: [{ type: "VERIFY_WITH_WEB_SEARCH", label: "Check this with web search" }],
+      // The "check with web search" offer only while the Rules panel has web search off (it opens the panel).
+      suggestions: webRuleOff ? [{ type: "VERIFY_WITH_WEB_SEARCH", label: "Check this with web search" }] : [],
     });
   }
 }
@@ -1021,22 +1036,68 @@ async function stage(emit: Emit, s: string, ms: number, signal?: AbortSignal, de
 }
 
 async function webTurn(u: UserData, chat: ChatDto, turn: TurnDto, um: MessageDto, lang: OutputLanguage, query: string, emit: Emit, signal?: AbortSignal) {
-  await stage(emit, "SEARCHING", 700, signal, query);
-  await stage(emit, "READING", 700, signal);
   const w = C.webAnswer(query);
-  const sources: SourceDto[] = w.sources.map((s, i) => ({ n: i + 1, kind: "WEB", title: s.title, url: s.url, siteName: s.siteName, snippet: s.snippet, score: 0.8 - i * 0.07 }));
+  // The same `status.web` events as the AI service (API_CONTRACT §5): search words, results, pages read in parallel.
+  const results = [
+    ...w.sources.slice(0, 7).map((s) => ({ title: s.title, domain: s.siteName.replace(/^www\./, "") })),
+    { title: `${query.slice(0, 60)} – discussion thread`, domain: "forum.example.org" },
+  ];
+  const total = results.length;
+  emit("status", { stage: "SEARCHING", detail: query, web: { query } });
+  await sleep(900, signal);
+  emit("status", { stage: "READING", web: { results } });
+  await sleep(300, signal);
+  // Pages 3 and 4 exist only when the answer has 4–5 sources; the forum page is always the last result.
+  const page = (index: number, state: "OPENING" | "READ" | "SKIPPED") => {
+    if (index !== total - 1 && index >= Math.min(7, w.sources.length)) return;
+    emit("status", { stage: "READING", web: { page: { index, total, title: results[index].title, domain: results[index].domain, state } } });
+  };
+  // Two pages at a time, finishing out of order; the forum page is skipped (filtered, as the real reader may do).
+  const forum = total - 1;
+  page(0, "OPENING");
+  page(1, "OPENING");
+  await sleep(700, signal);
+  page(1, "READ");
+  page(2, "OPENING");
+  await sleep(500, signal);
+  page(0, "READ");
+  page(forum, "OPENING");
+  await sleep(400, signal);
+  page(forum, "SKIPPED");
+  page(3, "OPENING");
+  await sleep(500, signal);
+  page(2, "READ");
+  page(4, "OPENING");
+  await sleep(400, signal);
+  page(4, "READ");
+  await sleep(300, signal);
+  page(3, "READ");
+  await sleep(200, signal);
+  const sources: SourceDto[] = w.sources.map((s, i) => ({ n: i + 1, kind: "WEB", title: s.title, url: s.url, siteName: s.siteName, snippet: s.snippet, publishedAt: s.publishedAt, score: 0.8 - i * 0.07 }));
   emit("sources", sources);
   await generate(u, chat, turn, um, lang, { text: w.text }, emit, signal, {
     pipeline: "WEB", sources,
-    grounding: { level: "GROUNDED", supportedRatio: 1, sentences: [], removedUrls: 0, removedCitations: 0, hasSpecificFacts: false },
+    grounding: { level: "GROUNDED", supportedRatio: 1, sentences: citedSentences(w.text), removedUrls: 0, removedCitations: 0, hasSpecificFacts: false },
   });
+}
+
+/** Sentence reports like the AI service's (UTF-16 offsets into the text, the [n] each sentence cites). */
+function citedSentences(text: string): SentenceReport[] {
+  const out: SentenceReport[] = [];
+  for (const m of text.matchAll(/[^\n.!?]+(?:[.!?]+|$)/gm)) {
+    const cites = [...m[0].matchAll(/\[(\d+)\]/g)].map((c) => Number(c[1]));
+    if (!cites.length) continue;
+    const lead = m[0].length - m[0].trimStart().length;
+    out.push({ index: out.length, start: m.index + lead, end: m.index + m[0].trimEnd().length, citations: cites, supported: true });
+  }
+  return out;
 }
 
 async function ragAnswer(u: UserData, chat: ChatDto, turn: TurnDto, um: MessageDto, lang: OutputLanguage, emit: Emit, signal?: AbortSignal) {
   await stage(emit, "RETRIEVING", 600, signal);
   const docs = u.documents.filter((d) => chat.documentIds.includes(d.id) && d.status === "READY");
   const pool = docs.flatMap((d) => d.chunks.map((c) => ({ ...c, doc: d })));
-  const hits = C.retrieve(um.content, pool, 3);
+  const hits = C.retrieve(um.content, pool, 4);
   if (hits.length === 0) {
     const m = message(chat.id, um.id, "ASSISTANT", C.ABSTAIN_DOCS, meta("MESSAGE", { pipeline: "RAG", providerKind: "HOST", model: "lumen-demo", outputLanguage: lang, grounding: { level: "ABSTAINED", supportedRatio: 0, sentences: [], removedUrls: 0, removedCitations: 0, hasSpecificFacts: false }, suggestions: [{ type: "UPLOAD_DOCUMENT", label: "Upload another document" }] }), "ABSTAINED");
     saveAnswer(u, chat, m, turn, "ABSTAINED");
@@ -1047,10 +1108,21 @@ async function ragAnswer(u: UserData, chat: ChatDto, turn: TurnDto, um: MessageD
     snippet: h.text.slice(0, 300), score: 0.75 - i * 0.05,
   }));
   emit("sources", sources);
-  await generate(u, chat, turn, um, lang, { text: C.ragAnswer(um.content, hits) }, emit, signal, {
+  const text = C.ragAnswer(um.content, hits);
+  await generate(u, chat, turn, um, lang, { text }, emit, signal, {
     pipeline: "RAG", sources,
-    grounding: { level: "GROUNDED", supportedRatio: 1, sentences: [], removedUrls: 0, removedCitations: 0, hasSpecificFacts: false },
+    grounding: { level: "GROUNDED", supportedRatio: 1, sentences: citedLines(text), removedUrls: 0, removedCitations: 0, hasSpecificFacts: false },
   });
+}
+
+/** Sentence reports as the grounding verifier sends them: each cited line with its `[n]` numbers (supported). */
+function citedLines(text: string) {
+  const out: { index: number; start: number; end: number; citations: number[]; supported: boolean }[] = [];
+  for (const m of text.matchAll(/[^\n]+/g)) {
+    const citations = [...m[0].matchAll(/\[(\d+)\]/g)].map((x) => Number(x[1]));
+    if (citations.length) out.push({ index: out.length, start: m.index, end: m.index + m[0].length, citations, supported: true });
+  }
+  return out;
 }
 
 /** Streams the answer word by word, honours Stop (partial answer saved as STOPPED), then saves and sends `done`. */
@@ -1085,7 +1157,7 @@ async function generate(u: UserData, chat: ChatDto, turn: TurnDto, um: MessageDt
   const m = message(chat.id, um.id, "ASSISTANT", en, meta("MESSAGE", {
     providerKind: "HOST", model: "lumen-demo", outputLanguage: lang, finishReason: stopped ? "ABORTED" : "STOP",
     stats: { ttftMs: 350, tokensPerSec: 38, outputTokens: pieces.length, promptTokens: 640, totalMs: Math.round(performance.now() - started) + 900 },
-    ...extra,
+    ...extra, ...rulesOffMeta(u),
   }), stopped ? "STOPPED" : "COMPLETE");
   if (lang !== "EN") {
     await stage(emit, "TRANSLATING_OUTPUT", 400, signal);

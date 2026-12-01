@@ -2,13 +2,17 @@
 
 import Link from "next/link";
 import { ArrowRight, Check, Gauge, Laptop, LogOut, Plus } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useId, useState } from "react";
+import { useFeatureText } from "@/components/app/setup-notice";
 import { buttonVariants } from "@/components/ui/button";
+import { format } from "@/i18n/messages";
 import { useMessages } from "@/i18n/provider";
 import { api } from "@/lib/api";
 import { initialsOf, modelLabel } from "@/lib/session";
+import { featureState, SETUP_LABELS, stoppedProgram, useStatus, type FeatureKey } from "@/lib/status";
+import { showSettingsSection } from "@/lib/settings-modal";
 import { cn } from "@/lib/utils";
-import type { MeResponse, OutputLanguage, ProviderDto, SettingsDto, SystemStatusDto } from "@/types/api";
+import type { MeResponse, OutputLanguage, ProviderDto, SettingsDto } from "@/types/api";
 
 /** The signed-in user (GET /api/auth/me) and a real log out (POST /api/auth/logout). */
 export function AccountCard() {
@@ -51,34 +55,28 @@ export function AccountCard() {
 
 /** The user's models (providers) with "Use this", plus which helper models are installed on this computer. */
 export function YourModels() {
-  const s = useMessages().settings.yourModels;
+  const msgs = useMessages();
+  const s = msgs.settings.yourModels;
+  const status = useStatus();
   const [providers, setProviders] = useState<ProviderDto[] | null>(null);
-  const [status, setStatus] = useState<SystemStatusDto | null>(null);
   const [failed, setFailed] = useState(false);
   const [switching, setSwitching] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setFailed(false);
+    void status.refresh();
     try {
-      const [p, st] = await Promise.all([
-        api.get<ProviderDto[]>("/api/providers"),
-        api.get<SystemStatusDto>("/api/system/status").catch(() => null),
-      ]);
-      setProviders(p);
-      setStatus(st);
+      setProviders(await api.get<ProviderDto[]>("/api/providers"));
     } catch {
       setFailed(true);
     }
-  }, []);
+  }, [status]);
 
   useEffect(() => {
     let alive = true;
-    Promise.all([api.get<ProviderDto[]>("/api/providers"), api.get<SystemStatusDto>("/api/system/status").catch(() => null)])
-      .then(([p, st]) => {
-        if (!alive) return;
-        setProviders(p);
-        setStatus(st);
-      })
+    api
+      .get<ProviderDto[]>("/api/providers")
+      .then((p) => alive && setProviders(p))
       .catch(() => alive && setFailed(true));
     return () => {
       alive = false;
@@ -98,16 +96,30 @@ export function YourModels() {
   };
 
   const inUse = providers?.find((p) => p.isDefault) ?? providers?.[0];
-  const f = status?.ai.features;
-  const helpers = f
-    ? ([
-        ["translation", f.translation],
-        ["voice", f.voice],
-        ["webSearch", f.webSearch],
-        ["bgRemoval", f.bgRemoval],
-        ["images", f.images],
-      ] as const)
-    : [];
+  const f = status.features;
+  const HELPERS = ["documents", "webSearch", "translation", "voice", "voiceKhmer", "bgRemoval", "images"] as const satisfies FeatureKey[];
+  // A stopped AI service is not "not installed": say what is down instead of listing everything as missing.
+  const downText = status.down ? msgs.app.setup.down[status.down] : null;
+  // The built-in model can't answer: not installed (./setup.sh), or installed while Ollama is not running (./start.sh).
+  const host = featureState(status, "hostChat");
+  const hostMissing = host === "missing" || host === "notRunning";
+  const startHint = (key: FeatureKey) => (stoppedProgram(status, key) === "ollama" ? s.startHintOllama : s.startHintSearch);
+  const notRunningIn = (snap: Parameters<typeof featureState>[0]) =>
+    featureState(snap, "hostChat") === "notRunning" || HELPERS.some((key) => featureState(snap, key) === "notRunning");
+  const anyNotRunning = notRunningIn(status);
+  const [checking, setChecking] = useState(false);
+  const [still, setStill] = useState(false);
+  // "Try again" re-reads the status; when nothing changed it says so, so the click is never silent.
+  const tryAgain = async () => {
+    if (checking) return;
+    setChecking(true);
+    setStill(false);
+    try {
+      setStill(notRunningIn(await status.refresh()));
+    } finally {
+      setChecking(false);
+    }
+  };
 
   return (
     <div className="flex flex-col gap-3">
@@ -137,6 +149,13 @@ export function YourModels() {
                     <span className="truncate text-[12.5px] text-muted-foreground">
                       {s.kinds[p.kind]} · <span className="font-mono">{p.model}</span>
                     </span>
+                    {p.kind === "HOST" && hostMissing && (
+                      <span className="text-[12.5px] text-muted-foreground">
+                        {host === "notRunning"
+                          ? `${s.hostNotRunning} ${s.startHintOllama}`
+                          : `${s.hostNotInstalled} ${format(s.setupHint, { tick: SETUP_LABELS.hostChat })}`}
+                      </span>
+                    )}
                   </div>
                   {on ? (
                     <span className="inline-flex items-center gap-1 rounded-full bg-success/15 px-3 py-1.5 text-[13px] font-medium text-success-foreground">
@@ -147,7 +166,7 @@ export function YourModels() {
                       type="button"
                       role="radio"
                       aria-checked={false}
-                      disabled={switching !== null}
+                      disabled={switching !== null || (p.kind === "HOST" && hostMissing)}
                       onClick={() => void use(p)}
                       className={cn(buttonVariants({ variant: "outline", size: "sm" }), "rounded-full")}
                     >
@@ -162,13 +181,17 @@ export function YourModels() {
       </div>
 
       <div className="grid gap-3 sm:grid-cols-2">
-        <Link href="/settings/models" className="glass flex items-center gap-3 rounded-2xl p-4 transition-colors hover:bg-foreground/5">
+        <button
+          type="button"
+          onClick={() => showSettingsSection("manage-models")}
+          className="glass flex items-center gap-3 rounded-2xl p-4 text-left transition-colors hover:bg-foreground/5"
+        >
           <span className="flex size-9 items-center justify-center rounded-xl bg-foreground/8 text-foreground">
             <Plus className="size-4" />
           </span>
           <span className="flex-1 text-[15px] font-medium text-foreground">{s.manage}</span>
           <ArrowRight className="size-4 text-muted-foreground" />
-        </Link>
+        </button>
         <Link href="/test" className="glass flex items-center gap-3 rounded-2xl p-4 transition-colors hover:bg-foreground/5">
           <span className="flex size-9 items-center justify-center rounded-xl bg-foreground/8 text-foreground">
             <Gauge className="size-4" />
@@ -178,30 +201,55 @@ export function YourModels() {
         </Link>
       </div>
 
-      {helpers.length > 0 && (
+      {f && (
         <div className="glass flex flex-col gap-3 rounded-3xl p-5">
           <div className="flex flex-col">
             <span className="text-[15px] font-semibold text-foreground">{s.helpers}</span>
-            <span className="text-[13.5px] text-muted-foreground">{s.helpersHint}</span>
+            <span className="text-[13.5px] text-muted-foreground">{downText ?? s.helpersHint}</span>
           </div>
-          <ul className="grid gap-2 sm:grid-cols-2">
-            {helpers.map(([key, ready]) => (
-              <li key={key} className="flex items-center justify-between gap-3 rounded-2xl bg-foreground/5 px-3.5 py-2.5">
-                <span className="flex min-w-0 flex-col">
-                  <span className="text-[14px] font-medium text-foreground">{s.helperItems[key]}</span>
-                  {key === "images" && !ready && <span className="font-mono text-[12px] text-muted-foreground">{s.imagesHint}</span>}
-                </span>
-                <span
-                  className={cn(
-                    "shrink-0 rounded-full px-2.5 py-1 text-[12px] font-medium",
-                    ready ? "bg-success/15 text-success-foreground" : "bg-foreground/8 text-muted-foreground",
-                  )}
-                >
-                  {ready ? s.ready : s.notInstalled}
-                </span>
-              </li>
-            ))}
-          </ul>
+          {!downText && (
+            <ul className="grid gap-2 sm:grid-cols-2">
+              {HELPERS.map((key) => {
+                const state = featureState(status, key);
+                const ready = state === "ready";
+                return (
+                  <li key={key} className="flex items-center justify-between gap-3 rounded-2xl bg-foreground/5 px-3.5 py-2.5">
+                    <span className="flex min-w-0 flex-col">
+                      <span className="text-[14px] font-medium text-foreground">{s.helperItems[key]}</span>
+                      {!ready && (
+                        <span className="text-[12px] text-muted-foreground">
+                          {state === "notRunning" ? startHint(key) : format(s.setupHint, { tick: SETUP_LABELS[key] })}
+                        </span>
+                      )}
+                    </span>
+                    <span
+                      className={cn(
+                        "shrink-0 rounded-full px-2.5 py-1 text-[12px] font-medium",
+                        ready ? "bg-success/15 text-success-foreground" : "bg-foreground/8 text-muted-foreground",
+                      )}
+                    >
+                      {ready ? s.ready : state === "notRunning" ? s.notRunning : s.notInstalled}
+                    </span>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+          {!downText && anyNotRunning && (
+            <div className="flex flex-wrap items-center gap-3">
+              <button
+                type="button"
+                onClick={() => void tryAgain()}
+                aria-busy={checking || undefined}
+                className={cn(buttonVariants({ variant: "outline", size: "sm" }), "rounded-full", checking && "opacity-60")}
+              >
+                {s.retry}
+              </button>
+              <p role="status" className="text-[12.5px] text-muted-foreground">
+                {still ? msgs.app.setup.stillNotRunning : null}
+              </p>
+            </div>
+          )}
         </div>
       )}
     </div>
@@ -212,6 +260,9 @@ export function YourModels() {
 export function AnswerLanguage() {
   const s = useMessages().settings.language;
   const [value, setValue] = useState<OutputLanguage | null>(null);
+  // Khmer answers are translated from English on this computer: without the translation model only English works.
+  const noKhmer = useFeatureText("translation");
+  const reasonId = useId();
 
   useEffect(() => {
     let alive = true;
@@ -240,24 +291,36 @@ export function AnswerLanguage() {
       <div className="flex min-w-0 flex-1 flex-col">
         <span className="text-[15px] font-semibold text-foreground">{s.answer}</span>
         <span className="text-[13.5px] text-muted-foreground">{s.answerHint}</span>
+        {noKhmer && (
+          <span id={reasonId} className="mt-1 text-[13px] text-muted-foreground">
+            {noKhmer}
+          </span>
+        )}
       </div>
       <div role="radiogroup" aria-label={s.answer} className="flex gap-1 rounded-full bg-foreground/5 p-1">
-        {(["EN", "KM", "BOTH"] as const).map((o) => (
-          <button
-            key={o}
-            type="button"
-            role="radio"
-            aria-checked={value === o}
-            disabled={value === null}
-            onClick={() => void pick(o)}
-            className={cn(
-              "rounded-full px-3.5 py-1.5 text-[13.5px] font-medium transition-colors disabled:opacity-40",
-              value === o ? "bg-surface-raised text-foreground shadow-soft" : "text-muted-foreground hover:text-foreground",
-            )}
-          >
-            {s.answerOptions[o]}
-          </button>
-        ))}
+        {(["EN", "KM", "BOTH"] as const).map((o) => {
+          // aria-disabled, not disabled: the button stays in the tab order so its reason can be read out.
+          const noTranslation = o !== "EN" && noKhmer !== null;
+          const off = value === null || noTranslation;
+          return (
+            <button
+              key={o}
+              type="button"
+              role="radio"
+              aria-checked={value === o}
+              aria-disabled={off}
+              aria-describedby={noTranslation ? reasonId : undefined}
+              title={noTranslation ? (noKhmer ?? undefined) : undefined}
+              onClick={() => !off && void pick(o)}
+              className={cn(
+                "rounded-full px-3.5 py-1.5 text-[13.5px] font-medium transition-colors aria-disabled:cursor-not-allowed aria-disabled:opacity-40",
+                value === o ? "bg-surface-raised text-foreground shadow-soft" : "text-muted-foreground hover:text-foreground",
+              )}
+            >
+              {s.answerOptions[o]}
+            </button>
+          );
+        })}
       </div>
     </div>
   );

@@ -7,12 +7,12 @@ from app.web.evidence import _allowed, build_query, site_of
 
 
 def test_build_query_strips_filler_and_question_mark(rules):
-    assert build_query("Can you please tell me the capital of Cambodia?", None, rules) == "the capital of Cambodia"
+    assert build_query("Can you please tell me the capital of Cambodia?", None, rules) == "capital Cambodia"
 
 
 def test_build_query_follow_up_uses_previous_message(rules):
-    q = build_query("what about its population?", "Phnom Penh history", rules)
-    assert q.startswith("Phnom Penh history") and q.endswith("population")
+    # an ellipsis resolves against the earlier question: its words plus the new part, never two sentences glued
+    assert build_query("what about its population?", "Phnom Penh history", rules) == "Phnom Penh history population"
 
 
 def test_build_query_limits(rules):

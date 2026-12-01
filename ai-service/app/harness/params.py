@@ -67,9 +67,16 @@ def build_params(
     }
 
 
-def client_guard(params: dict[str, Any], harness: dict[str, Any], guardrails: dict[str, Any]) -> dict[str, Any]:
+LOOP_OFF = {"maxRepeats": 1_000_000, "sameLineRepeats": 1_000_000}  # rules panel: quality.loop_cut switched off
+
+
+def client_guard(
+    params: dict[str, Any], harness: dict[str, Any], guardrails: dict[str, Any], loop_cut: bool = True
+) -> dict[str, Any]:
+    """The stop patterns belong to locked guard categories (weapons, self-harm), so they are always sent. With the
+    loop cut switched off the repeat limits are set out of reach (the browser runtime reads the same values)."""
     return {
         "stopPatterns": list(guardrails.get("clientStopPatterns") or []),
         "maxOutputChars": int(params["maxTokens"] * harness["generation"]["maxOutputCharsPerToken"]),
-        "loop": dict(harness["loopDetection"]),
+        "loop": dict(harness["loopDetection"]) | ({} if loop_cut else LOOP_OFF),
     }

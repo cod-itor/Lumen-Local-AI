@@ -11,6 +11,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
@@ -38,6 +39,18 @@ public class TurnContext {
         if (t.getTask() == Task.EVAL_CASE) return GuardProfile.TEST;
         if (props.harness().forceStrictProfile()) return GuardProfile.STRICT;
         return s.getGuardProfile();
+    }
+
+    /**
+     * The rule ids switched off for this turn, sent as `disabledRules` to prepare, generate and finalize: none for a
+     * Model Test case (scores stay comparable) or while the server does not allow switching (GUARDRAIL_TOGGLES).
+     */
+    public ArrayNode disabledRules(HarnessTurn t) {
+        ArrayNode out = json.createArrayNode();
+        if (t.getTask() == Task.EVAL_CASE || !props.harness().guardrailToggles()) return out;
+        JsonNode stored = settings(t.getUserId()).getDisabledRules();
+        if (stored != null) for (JsonNode id : stored) if (id.isString()) out.add(id.asString());
+        return out;
     }
 
     public ObjectNode user(HarnessTurn t) {

@@ -1,5 +1,6 @@
 package com.learnai.service.image;
 
+import com.learnai.client.AiFeatures;
 import com.learnai.client.AiServiceClient;
 import com.learnai.config.AppProperties;
 import com.learnai.dto.request.ImageRequests;
@@ -49,6 +50,7 @@ public class ImageService {
     private final JobRepository jobs;
     private final FileStorage storage;
     private final AiServiceClient ai;
+    private final AiFeatures features;
     private final TurnContext ctx;
     private final AppProperties props;
     private final ObjectMapper json;
@@ -106,7 +108,7 @@ public class ImageService {
 
     @Transactional
     public JobStarted generate(UUID userId, ImageRequests.Generate r) {
-        requireFeature("images", "Image generation needs the host machine (FLUX is not installed).");
+        features.require(AiFeatures.Feature.IMAGES);
         ImageSession s = session(userId, r.sessionId());
         int steps = r.steps() == null ? 4 : r.steps();
         if (steps < 1 || steps > 8) throw ApiException.validation("steps", "steps must be 1–8.");
@@ -123,7 +125,7 @@ public class ImageService {
 
     @Transactional
     public JobStarted variations(UUID userId, UUID imageId, ImageRequests.Variations r) {
-        requireFeature("images", "Image generation needs the host machine (FLUX is not installed).");
+        features.require(AiFeatures.Feature.IMAGES);
         Image parent = own(userId, imageId);
         checkQuota(userId);
         JsonNode meta = parent.getMeta();
@@ -138,7 +140,7 @@ public class ImageService {
 
     @Transactional
     public JobStarted removeBackground(UUID userId, UUID imageId) {
-        requireFeature("bgRemoval", "Background removal is not installed on this server.");
+        features.require(AiFeatures.Feature.BG_REMOVAL);
         Image parent = own(userId, imageId);
         checkQuota(userId);
         ObjectNode payload = json.createObjectNode().put("sessionId", parent.getSessionId().toString())
@@ -168,13 +170,6 @@ public class ImageService {
     private JobStarted start(UUID userId, JobType type, ObjectNode payload) {
         Job j = jobs.saveAndFlush(Job.builder().userId(userId).type(type).payload(payload).build());
         return new JobStarted(j.getId());
-    }
-
-    private void requireFeature(String feature, String message) {
-        JsonNode caps = ai.capabilities();
-        if (!caps.path("features").path(feature).asBoolean(false)) {
-            throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "FEATURE_UNAVAILABLE", message);
-        }
     }
 
     /** Documents and images share the per-user storage quota (BACKEND.md §5.6). */

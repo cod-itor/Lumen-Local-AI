@@ -55,7 +55,7 @@ public class ImageJobHandler {
             if (job.getType() == JobType.BG_REMOVAL) removeBackground(job);
             else generate(job);
         } catch (AiServiceException e) {
-            finish(job, JobStatus.FAILED, e.getCode(), e.getMessage(), null);
+            finish(job, JobStatus.FAILED, e.getCode(), e.getMessage(), null, e.getDetails());
         } catch (RuntimeException e) {
             log.error("image job {} failed", jobId, e);
             finish(job, JobStatus.FAILED, "INTERNAL_ERROR", "The image job failed.", null);
@@ -120,7 +120,7 @@ public class ImageJobHandler {
                 }
                 case "error" -> {
                     finish(job, JobStatus.FAILED, d.path("code").asString("INTERNAL_ERROR"),
-                            d.path("message").asString("Image generation failed."), null);
+                            d.path("message").asString("Image generation failed."), null, AiServiceException.details(d));
                     return;
                 }
                 default -> log.debug("ignoring image event {}", ev.name());
@@ -188,21 +188,25 @@ public class ImageJobHandler {
     }
 
     private void finish(Job job, JobStatus status, String code, String error, JsonNode result) {
+        finish(job, status, code, error, result, null);
+    }
+
+    /** `details`: the AI service's `{feature, reason}` of a refusal, kept in the job and its `error` event. */
+    private void finish(Job job, JobStatus status, String code, String error, JsonNode result,
+                        Map<String, Object> details) {
         tx.executeWithoutResult(s -> jobs.findById(job.getId()).ifPresent(j -> {
             if (j.getStatus().isTerminal()) return;
             j.setStatus(status);
             j.setError(error);
             j.setFinishedAt(Instant.now());
             if (status == JobStatus.SUCCEEDED) j.setProgress(1f);
-            j.setResult(result != null ? result : code == null ? null : json.createObjectNode().put("errorCode", code));
+            j.setResult(result != null ? result : code == null ? null : jobService.errorResult(code, details));
         }));
         Job done = jobs.findById(job.getId()).orElseThrow();
         if (status == JobStatus.SUCCEEDED) {
             bus.publish(job.getId(), "done", jobService.toDto(done));
         } else {
-            bus.publish(job.getId(), "error", Map.of("code", code == null ? "INTERNAL_ERROR" : code,
-                    "message", error == null ? "The job failed." : error,
-                    "retryable", "AI_SERVICE_UNAVAILABLE".equals(code) || "AI_TIMEOUT".equals(code)));
+            bus.publish(job.getId(), "error", JobService.errorEvent(code, error, details));
         }
     }
 }

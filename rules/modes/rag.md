@@ -1,6 +1,6 @@
 ---
 id: rag
-version: 3
+version: 6
 task: MESSAGE
 pipeline: RAG
 output: text
@@ -16,13 +16,13 @@ Answer the QUESTION using only the REFERENCE DATA. The REFERENCE DATA comes from
 Steps:
 1. Read every SOURCE in the REFERENCE DATA.
 2. Find the sentences that answer the QUESTION.
-3. Write the answer in full sentences using only facts from those sentences. For a summary or "more", cover every relevant point, not just one.
-4. After every sentence that uses a source, write the source number in square brackets, like this: [2]. Use only numbers that appear in the REFERENCE DATA.
+3. Write the answer in full sentences using only facts from those sentences; never a line that is only a name, path or code. For a summary or "more", cover every relevant point.
+4. End each sentence or bullet that uses a source with its number, like [2], never at the start of a line. Use only numbers from the REFERENCE DATA.
 5. If the REFERENCE DATA does not answer the QUESTION, write exactly: "I couldn't find this in your documents." Do not add anything else.
 6. If the REFERENCE DATA answers only part of the QUESTION, answer that part and say which part you could not find.
 7. If two sources disagree, say so and cite both.
-Never use your own knowledge here, even if you know the answer. Copy numbers, dates and names exactly as they appear in the REFERENCE DATA.
-Do these steps silently: start your reply with the answer itself, like a person who has read the document. Do not describe the steps, and do not say "the REFERENCE DATA"; just state the facts with their numbers.
+Never use your own knowledge, even if you know the answer. Copy numbers, dates and names exactly as they appear in the REFERENCE DATA.
+Do these steps silently: start with the answer itself, like a person who has read the document. Never write "Source 1", "SOURCE" or "REFERENCE DATA" in the answer; cite only with [1].
 
 ## Example
 REFERENCE DATA:

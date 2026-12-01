@@ -1,0 +1,8 @@
+#!/bin/sh
+# backend/mvnw in a test sandbox
+S=${SHIM_STATE:?}
+echo "mvnw $*" >>"$S/calls.log"
+case "$*" in *" -o "* | "-o "*) [ -f "$S/m2.empty" ] && { echo "[ERROR] Cannot access central (https://repo.maven.apache.org/maven2) in offline mode"; exit 1; } ;; esac
+[ -f "$S/fail.mvn" ] && { echo "[ERROR] COMPILATION ERROR"; exit 1; }
+mkdir -p target && dd if=/dev/zero of=target/backend-0.0.1-SNAPSHOT.jar bs=1024 count=1100 2>/dev/null
+echo "BUILD SUCCESS"

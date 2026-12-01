@@ -21,7 +21,15 @@ async function MaterialOpen({
   searchParams: PageProps<"/documents/[id]">["searchParams"];
 }) {
   const { id } = await params;
-  const { chat } = await searchParams;
+  const { chat, files } = await searchParams;
   const chatParam = typeof chat === "string" ? chat : null;
-  return <DocumentWorkspace key={`${id}:${chatParam ?? ""}`} documentId={id} chatParam={chatParam} />;
+  const filesParam = typeof files === "string" ? files : null;
+  return (
+    <DocumentWorkspace
+      key={`${id}:${chatParam ?? ""}:${filesParam ?? ""}`}
+      documentId={id}
+      chatParam={chatParam}
+      filesParam={filesParam}
+    />
+  );
 }

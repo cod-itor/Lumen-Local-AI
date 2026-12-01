@@ -84,6 +84,7 @@ class Mode:
     abstain_text: str | None = None
     stop: tuple[str, ...] = ()
     variables: tuple[str, ...] = ()
+    variant: bool = False  # picked by id for one kind of turn (verify.md), never by mode_for
 
     @property
     def tag(self) -> str:
@@ -105,6 +106,9 @@ class EvalSuite:
     id: str
     version: int
     cases: tuple[EvalCase, ...]
+    # The fixed clock every case of the suite runs with (`clock: {now, timezone}`), so a run gives the same
+    # result on any day; None = the real time and the user's time zone.
+    clock: dict[str, str] | None = None
 
     @property
     def quick_count(self) -> int:
@@ -130,9 +134,10 @@ class Rules:
     suites: dict[str, EvalSuite]
     fixtures: dict[str, str]
     patterns: dict[str, list[re.Pattern[str]]] = field(default_factory=dict)
+    catalog: dict[str, Any] = field(default_factory=dict)  # rules/catalog.yaml: the rules panel (app/harness/switches)
 
     def mode_for(self, task: str, pipeline: str | None = None) -> Mode:
         for m in self.modes.values():
-            if m.task == task and (task != "MESSAGE" or m.pipeline == pipeline):
+            if not m.variant and m.task == task and (task != "MESSAGE" or m.pipeline == pipeline):
                 return m
         raise KeyError(f"No mode for task={task} pipeline={pipeline}")

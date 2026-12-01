@@ -6,6 +6,7 @@ import { Icon } from "@/components/icon";
 import { useMessages } from "@/i18n/provider";
 import { cn } from "@/lib/utils";
 import type { CodeSnippet, CodeTokenKind } from "@/types/learn";
+import { DUR } from "@/lib/motion";
 
 /*
  * Syntax colors from Figma (identical in light and dark). There is no global
@@ -55,7 +56,7 @@ export function CodeBlock({ code }: { code: CodeSnippet }) {
               initial={{ scale: 0.6, opacity: 0 }}
               animate={{ scale: 1, opacity: 1 }}
               exit={{ scale: 0.6, opacity: 0 }}
-              transition={{ duration: 0.18 }}
+              transition={{ duration: DUR.fast }}
               className={cn("flex", copied && "text-success-foreground")}
             >
               <Icon name={copied ? "learn-check-md" : "learn-copy"} size={14} />

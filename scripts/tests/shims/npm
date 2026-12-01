@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+. "$(dirname "$0")/_lib.sh"
+log_call "$@"
+case $1 in
+  ci) [ -f "$S/fail.npm" ] && { echo "npm error code ECONNRESET"; exit 1; }
+      mkdir -p node_modules/.bin && cp "$(dirname "$0")/../fake-next" node_modules/.bin/next && chmod +x node_modules/.bin/next
+      : >node_modules/.package-lock.json; echo "added 812 packages"; exit 0 ;;
+esac
+exit 0

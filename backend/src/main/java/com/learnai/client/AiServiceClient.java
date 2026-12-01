@@ -94,6 +94,11 @@ public class AiServiceClient {
         return postJson("/guard/check", body, Duration.ofSeconds(15));
     }
 
+    /** GET /rules/catalog: every harness rule with its group, EN/KM title and description, and whether it is locked. */
+    public JsonNode rulesCatalog() {
+        return getJson("/rules/catalog", Duration.ofSeconds(5));
+    }
+
     public JsonNode catalog() {
         return getJson("/models/catalog", Duration.ofSeconds(5));
     }
@@ -163,7 +168,7 @@ public class AiServiceClient {
                 .map(json::readTree).block();
     }
 
-    private Throwable map(Throwable t) {
+    Throwable map(Throwable t) {
         if (t instanceof AiServiceException) return t;
         if (t instanceof TimeoutException) return AiServiceException.timeout();
         if (t instanceof WebClientRequestException) {
@@ -173,10 +178,16 @@ public class AiServiceClient {
         if (t instanceof WebClientResponseException r) {
             String code = "AI_SERVICE_UNAVAILABLE";
             String message = "The AI service failed.";
+            java.util.Map<String, Object> details = null;
+            boolean retryable = r.getStatusCode().is5xxServerError();
             try {
                 JsonNode b = json.readTree(r.getResponseBodyAsString());
                 if (b.hasNonNull("code")) code = b.get("code").asString();
                 if (b.hasNonNull("message")) message = b.get("message").asString();
+                // The AI service says itself whether trying again can help (a feature not running: yes; not
+                // installed: no); a body without it keeps the status rule.
+                if (b.path("retryable").isBoolean()) retryable = b.get("retryable").asBoolean();
+                details = AiServiceException.details(b);
             } catch (RuntimeException ignored) {
                 // not a JSON error body
             }
@@ -186,7 +197,7 @@ public class AiServiceClient {
                 case "CONTEXT_TOO_SMALL", "RULES_INVALID" -> HttpStatus.UNPROCESSABLE_CONTENT;
                 default -> r.getStatusCode().is4xxClientError() ? HttpStatus.BAD_GATEWAY : HttpStatus.SERVICE_UNAVAILABLE;
             };
-            return new AiServiceException(status, code, message, r.getStatusCode().is5xxServerError());
+            return new AiServiceException(status, code, message, retryable, details);
         }
         log.warn("AI service call failed", t);
         return AiServiceException.unavailable();

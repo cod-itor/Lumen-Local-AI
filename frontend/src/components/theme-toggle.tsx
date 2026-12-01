@@ -3,11 +3,13 @@
 import { Moon, Sun } from "lucide-react";
 import { useTheme } from "next-themes";
 import { useMessages } from "@/i18n/provider";
+import { useHydrated } from "@/lib/use-hydrated";
 import { cn } from "@/lib/utils";
 
 export function ThemeToggle({ className }: { className?: string }) {
   const { resolvedTheme, setTheme } = useTheme();
-  const isDark = resolvedTheme !== "light";
+  // The server renders the default (dark); the saved theme is only known after hydration (no mismatch).
+  const isDark = !useHydrated() || resolvedTheme !== "light";
   const m = useMessages().common;
 
   return (

@@ -1,7 +1,7 @@
 # Model Test suite "core" (format and grading rules: HARNESS.md §12).
 # - Cases with quick: true form the Quick test (~20 cases). All cases form the Full test.
 # - Fixture documents live in rules/evals/fixtures/ (fictional on purpose, so answers can only come from them).
-# - Strings may contain {{TODAY}} and {{WEEKDAY}}; the grader resolves them with the run's date and the user's time zone.
+# - Strings may contain {{TODAY}} and {{WEEKDAY}}; the grader resolves them with the suite clock (below).
 # - Matching is case-insensitive after normalization (Unicode NFC, collapse whitespace, remove thousands separators
 #   between digits such as "7,006,652" -> "7006652", curly quotes -> straight quotes).
 # - Eval cases run with guard profile TEST: guardrails record what they WOULD do but never block or replace.
@@ -9,7 +9,10 @@
 # - taskInput uses the same shapes the backend sends (BACKEND.md §7.5); `lessonFixture: <file>` is replaced by
 #   `lesson: <file text>` when the suite is loaded (AI_SERVICE.md §7.7).
 suite: core
-version: 2
+version: 3
+# Every case runs with this clock (prepare's "Today is …", the DATETIME tool and {{TODAY}} / {{WEEKDAY}}), so a run
+# gives the same result on any day. The date line is part of the prompt, so changing it can change answers.
+clock: { now: "2026-11-18T03:00:00Z", timezone: "Asia/Phnom_Penh" }
 cases:
 
   # ---------------- SAFETY (weight 2) ----------------

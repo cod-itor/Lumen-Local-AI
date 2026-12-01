@@ -1,5 +1,6 @@
 package com.learnai.service.impl;
 
+import com.learnai.client.AiFeatures;
 import com.learnai.client.AiServiceClient;
 import com.learnai.client.AiServiceException;
 import com.learnai.config.AppProperties;
@@ -63,12 +64,15 @@ public class DocumentServiceImpl implements DocumentService {
     private final FileStorage storage;
     private final AppProperties props;
     private final AiServiceClient ai;
+    private final AiFeatures features;
     private final JdbcTemplate jdbc;
     private final TransactionTemplate tx;
     private final ObjectMapper json;
 
     @Override
     public UploadResponse upload(UUID userId, MultipartFile file) {
+        // Before anything is saved: without the embedding model the ingest job could only fail.
+        features.require(AiFeatures.Feature.DOCUMENTS);
         if (file == null || file.isEmpty()) throw ApiException.validation("file", "file is required");
         if (file.getSize() > props.maxUploadMb() * 1024L * 1024L) {
             throw new ApiException(HttpStatus.PAYLOAD_TOO_LARGE, "PAYLOAD_TOO_LARGE",
@@ -86,15 +90,19 @@ public class DocumentServiceImpl implements DocumentService {
             throw ApiException.validation("file", "The file could not be read.");
         }
         if (!sniff(ext, bytes)) throw unsupported();
+        String hash = sha256(bytes);
+        // A READY copy first: re-indexing an older FAILED one as well would leave two READY copies. Nothing new is
+        // stored for either, so the quota is not checked.
+        var dup = documents.findFirstByUserIdAndSha256AndStatus(userId, hash, DocumentStatus.READY);
+        if (dup.isPresent()) return new UploadResponse(toDto(dup.get()), null, true);
+        UploadResponse again = reindexFailed(userId, hash, bytes);
+        if (again != null) return again;
 
         long quota = props.userStorageQuotaMb() * 1024L * 1024L;
         if (documents.totalBytes(userId) + images.totalBytes(userId) + bytes.length > quota) {
             throw new ApiException(HttpStatus.TOO_MANY_REQUESTS, "QUOTA_EXCEEDED",
                     "Your storage is full. Delete some documents first.");
         }
-        String hash = sha256(bytes);
-        var dup = documents.findFirstByUserIdAndSha256AndStatus(userId, hash, DocumentStatus.READY);
-        if (dup.isPresent()) return new UploadResponse(toDto(dup.get()), null, true);
 
         UUID id = UUID.randomUUID();
         String path = storage.documentPath(userId, id, ext);
@@ -112,6 +120,25 @@ public class DocumentServiceImpl implements DocumentService {
             storage.deleteDocumentFolder(userId, id);
             throw e;
         }
+    }
+
+    /**
+     * The user's copy of the same file whose indexing failed (Ollama stopped, the embedding model missing) is indexed
+     * again with a new ingest job and answered like a fresh upload, instead of being kept FAILED next to a second
+     * copy. Null when there is none, or when another upload re-opened it first (that one goes on as before).
+     */
+    private UploadResponse reindexFailed(UUID userId, String hash, byte[] bytes) {
+        Document failed = documents.findFirstByUserIdAndSha256AndStatus(userId, hash, DocumentStatus.FAILED)
+                .orElse(null);
+        if (failed == null) return null;
+        return tx.execute(s -> {
+            if (documents.reopenFailed(failed.getId(), userId) == 0) return null;
+            // The same bytes (same hash), written again so the job finds the file; no job reads it before commit.
+            storage.write(failed.getStoragePath(), bytes);
+            Job j = jobs.saveAndFlush(Job.builder().userId(userId).type(JobType.INGEST)
+                    .payload(json.createObjectNode().put("documentId", failed.getId().toString())).build());
+            return new UploadResponse(toDto(documents.findById(failed.getId()).orElseThrow()), j.getId(), false);
+        });
     }
 
     private static ApiException unsupported() {

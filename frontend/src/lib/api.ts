@@ -18,6 +18,30 @@ export class ApiError extends Error {
   }
 }
 
+/**
+ * `details` of a FEATURE_UNAVAILABLE refusal (HTTP body or SSE `error` event): the status flag that is off and why
+ * (`notRunning` = installed but Ollama / the search service is not answering; missing or `notInstalled` = not set up).
+ */
+export function refusalOf(details: Record<string, unknown> | null | undefined): { feature?: string; reason?: string } {
+  return {
+    feature: typeof details?.feature === "string" ? details.feature : undefined,
+    reason: typeof details?.reason === "string" ? details.reason : undefined,
+  };
+}
+
+/** Only a feature that is not running is worth retrying; one that is not installed needs ./setup.sh first. */
+/** The refusal a failed job leaves in `job.result` (`{ errorCode, feature?, reason? }`), if any. */
+export function jobRefusal(result: unknown): { code: string; feature?: string; reason?: string } | null {
+  if (!result || typeof result !== "object") return null;
+  const r = result as Record<string, unknown>;
+  if (typeof r.errorCode !== "string") return null;
+  return { code: r.errorCode, ...refusalOf(r) };
+}
+
+export function retryableRefusal(code: string, reason?: string): boolean {
+  return code !== "FEATURE_UNAVAILABLE" || reason === "notRunning";
+}
+
 // Auth endpoints whose 401 means "wrong credentials / no session", never "access token expired".
 const NO_REFRESH = new Set(["/api/auth/login", "/api/auth/register", "/api/auth/refresh", "/api/auth/logout"]);
 

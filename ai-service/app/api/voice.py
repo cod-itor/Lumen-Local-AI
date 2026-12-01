@@ -11,7 +11,7 @@ from typing import Any
 
 from fastapi import APIRouter, Body, Depends, WebSocket, WebSocketDisconnect
 
-from app.api.system import features
+from app import features
 from app.auth import require_internal_token
 from app.config import get_settings
 from app.errors import ServiceError
@@ -21,6 +21,7 @@ log = logging.getLogger(__name__)
 router = APIRouter()
 
 MAX_CONNECTION_S = 300
+KM_MISSING = "km-missing"  # AUTO detected Khmer, but the Khmer model is not installed
 SLOTS = asyncio.Semaphore(2)  # at most 2 connections transcribing at once service-wide
 
 
@@ -34,14 +35,24 @@ async def _send(ws: WebSocket, msg: dict[str, Any]) -> None:
     await ws.send_text(json.dumps(msg, ensure_ascii=False))
 
 
+def _unavailable(name: str) -> dict[str, Any]:
+    body = features.refusal(name)  # voice and voiceKhmer are file-based: always notInstalled
+    return {
+        "type": "error",
+        "code": body["code"],
+        "message": body["message"],
+        "details": body["details"],  # {feature: voice | voiceKhmer, reason}, so the client can tell them apart
+    }
+
+
 @router.websocket("/voice/stream")
 async def voice_stream(ws: WebSocket) -> None:
     if not _authorized(ws):
         await ws.close(code=1008)
         return
     await ws.accept()
-    if not features(get_settings())["voice"]:
-        await _send(ws, {"type": "error", "code": "FEATURE_UNAVAILABLE", "message": "Voice input is not installed."})
+    if features.voice_off(get_settings()) is not None:
+        await _send(ws, _unavailable("voice"))
         await ws.close(code=1000)
         return
     if SLOTS.locked():
@@ -77,8 +88,9 @@ async def _session(ws: WebSocket) -> None:
     lang = str(msg.get("lang") or "AUTO").upper()
     if lang not in ("EN", "KM", "AUTO"):
         lang = "AUTO"
-    if lang == "KM" and not stt.khmer_available():
-        await _send(ws, {"type": "error", "code": "FEATURE_UNAVAILABLE", "message": "Khmer voice is not installed."})
+    khmer_ok = stt.khmer_available()
+    if lang == "KM" and not khmer_ok:
+        await _send(ws, _unavailable("voiceKhmer"))
         await ws.close(code=1000)
         return
     u = await asyncio.to_thread(stt.Utterances, lang)
@@ -88,19 +100,26 @@ async def _session(ws: WebSocket) -> None:
     lock = asyncio.Lock()  # one transcription at a time per connection
     partial_task: asyncio.Task | None = None
 
+    async def detect(audio: Any) -> str:
+        """AUTO: "en", "km", or KM_MISSING when the speech is Khmer and the Khmer model is not installed (the English
+        model would write nonsense, so that utterance is dropped and the client is told)."""
+        language, prob = await asyncio.to_thread(stt.detect, audio)
+        if language == "km" and prob >= stt.KM_SWITCH_PROB:
+            return "km" if khmer_ok else KM_MISSING
+        return "en"
+
     async def maybe_detect() -> None:
         if u.lang != "AUTO" or u.detected is not None:
             return
         if u.samples() < stt.AUTO_DETECT_S * stt.SR:
             return
-        language, prob = await asyncio.to_thread(stt.detect, u.audio()[: int(stt.AUTO_DETECT_S * stt.SR)])
-        u.detected = "km" if language == "km" and prob >= stt.KM_SWITCH_PROB and stt.khmer_available() else "en"
+        u.detected = await detect(u.audio()[: int(stt.AUTO_DETECT_S * stt.SR)])
 
     async def partial() -> None:
         async with lock:
             await maybe_detect()
             audio = u.audio()
-            if len(audio) < stt.SR // 2:
+            if len(audio) < stt.SR // 2 or u.detected == KM_MISSING:
                 return
             text, _ = await asyncio.to_thread(stt.transcribe, audio, u.kind(), u.language(), 1)
             if text and u.speaking:
@@ -112,10 +131,12 @@ async def _session(ws: WebSocket) -> None:
             partial_task.cancel()
         async with lock:
             if u.lang == "AUTO" and u.detected is None and u.samples() >= stt.SR:
-                language, prob = await asyncio.to_thread(stt.detect, u.audio())
-                km = language == "km" and prob >= stt.KM_SWITCH_PROB and stt.khmer_available()
-                u.detected = "km" if km else "en"
+                u.detected = await detect(u.audio())
             audio = u.take()
+            if u.detected == KM_MISSING:
+                u.detected = None  # the next utterance is detected again
+                await _send(ws, _unavailable("voiceKhmer"))
+                return
             if len(audio) < stt.SR // 4:
                 return
             t0 = time.monotonic()

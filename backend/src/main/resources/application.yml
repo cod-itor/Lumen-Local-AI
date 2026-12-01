@@ -68,4 +68,5 @@ app:
     remote-url-enabled: ${HARNESS_REMOTE_URL_ENABLED:false}
     force-strict-profile: ${FORCE_STRICT_PROFILE:false}
     provider-key-secret: ${PROVIDER_KEY_SECRET:}
+    guardrail-toggles: ${GUARDRAIL_TOGGLES:true}   # rules panel: may a person switch harness rules off
   admin-emails: ${ADMIN_EMAILS:}

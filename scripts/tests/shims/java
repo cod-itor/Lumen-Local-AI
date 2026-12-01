@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+. "$(dirname "$0")/_lib.sh"
+log_call "$@"
+case "$*" in
+  -version) echo "openjdk version \"$(cat "$S/java.version" 2>/dev/null || echo 21.0.5)\" 2024-10-15" >&2; exit 0 ;;
+  *-jar*) [ -f "$S/fail.backend" ] && { echo "org.postgresql.util.PSQLException: FATAL: password authentication failed for user \"learnai\""; exit 1; }
+          serve 8080 java ;;
+esac
+exit 0

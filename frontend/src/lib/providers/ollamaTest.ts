@@ -24,6 +24,14 @@ const MESSAGES: Record<OllamaTestCode, string> = {
   NO_REPLY: "The model didn't answer. Check the Ollama window for errors.",
 };
 
+/**
+ * The code of a test message this file wrote (the server stores it as the provider's last test message), so
+ * Settings can show it in the UI language. null for any other text.
+ */
+export function ollamaTestCodeOf(message: string | null): OllamaTestCode | null {
+  return (Object.keys(MESSAGES) as OllamaTestCode[]).find((code) => MESSAGES[code] === message) ?? null;
+}
+
 const loopback = { targetAddressSpace: "loopback" } as RequestInit;
 
 export function isSafari() {

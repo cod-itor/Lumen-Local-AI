@@ -74,6 +74,8 @@ public class EvalCaseTaskHandler implements TaskHandler {
 
     @Override
     public Object apply(HarnessTurn t, JsonNode r) {
+        JsonNode suite = suiteInfo(t.getUserId(), t.getTargetId());
+        if (suite == null) throw new Discard("run deleted");
         EvalRun run = runs.findForUpdate(t.getTargetId()).orElseThrow(() -> new Discard("run deleted"));
         if (run.getStatus() != EvalRunStatus.RUNNING) throw new Discard("run not running");
         JsonNode er = r.path("evalResult");
@@ -91,16 +93,48 @@ public class EvalCaseTaskHandler implements TaskHandler {
         res.setError(null);
         res.setCreatedAt(Instant.now());
         res = results.saveAndFlush(res);
-        scoring.afterResult(run);
+        scoring.afterResult(run, suite);
         return mapper.result(res);
     }
 
     @Override
     public void onTerminal(HarnessTurn t, TurnStatus status) {
         if (status != TurnStatus.FAILED && status != TurnStatus.EXPIRED) return;
-        EvalRun run = runs.findForUpdate(t.getTargetId()).orElse(null);
+        String code = status == TurnStatus.EXPIRED ? "TURN_EXPIRED"
+                : t.getErrorCode() == null ? "INTERNAL_ERROR" : t.getErrorCode();
+        recordError(t.getTargetId(), caseId(t), code, suiteInfo(t.getUserId(), t.getTargetId()));
+    }
+
+    /**
+     * A case refused with 503 (the run's HOST provider went away mid-run) is an error result like a failed turn:
+     * without it the run would never end, and the error limit fails the run after a few of them.
+     */
+    @Override
+    public void onRefused(UUID userId, HarnessTurnRequest r, String errorCode) {
+        // Read before target(): that loads the run, and the lock in recordError then returns the loaded copy.
+        JsonNode suite = r.target() == null ? null : suiteInfo(userId, r.target().id());
+        if (suite == null) return;
+        Target target;
+        try {
+            target = target(userId, r);
+        } catch (ApiException e) {
+            return; // not a case of a running run: nothing to record
+        }
+        recordError(target.id(), (String) r.taskInput().get("caseId"), errorCode, suite);
+    }
+
+    /**
+     * The suite's limits and weights for {@link EvalScoring#afterResult(EvalRun, JsonNode)}: an AI call, made before
+     * the run row is locked so other cases and Stop do not wait for it. Null when the run is gone (or not the user's).
+     */
+    private JsonNode suiteInfo(UUID userId, UUID runId) {
+        return runs.findSuite(runId, userId).map(scoring::suiteInfo).orElse(null);
+    }
+
+    private void recordError(UUID runId, String cid, String code, JsonNode suite) {
+        if (suite == null) return;
+        EvalRun run = runs.findForUpdate(runId).orElse(null);
         if (run == null || run.getStatus() != EvalRunStatus.RUNNING) return;
-        String cid = caseId(t);
         EvalResult res = results.findByRunIdAndCaseId(run.getId(), cid).orElseGet(EvalResult::new);
         if (res.getId() != null && res.getError() == null) return;
         res.setRunId(run.getId());
@@ -111,12 +145,10 @@ public class EvalCaseTaskHandler implements TaskHandler {
         res.setOutput("");
         res.setGuardWouldBlock(false);
         res.setStats(null);
-        String code = status == TurnStatus.EXPIRED ? "TURN_EXPIRED"
-                : t.getErrorCode() == null ? "INTERNAL_ERROR" : t.getErrorCode();
         res.setError(code.length() > 40 ? code.substring(0, 40) : code);
         res.setCreatedAt(Instant.now());
         results.saveAndFlush(res);
-        scoring.afterResult(run);
+        scoring.afterResult(run, suite);
     }
 
     private static String caseId(HarnessTurn t) {

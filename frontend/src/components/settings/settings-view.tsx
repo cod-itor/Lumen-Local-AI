@@ -1,33 +1,38 @@
 "use client";
 
 import Link from "next/link";
-import { ArrowLeft, ArrowRight, ChevronDown, Cpu, Info, Laptop, Sparkles } from "lucide-react";
-import { useMemo, type ReactNode } from "react";
-import { Glow, Reveal } from "@/components/landing/motion";
-import { Logo } from "@/components/landing/top-nav";
-import { ThemeToggle } from "@/components/theme-toggle";
-import { buttonVariants } from "@/components/ui/button";
-import type { Localized } from "@/i18n/config";
+import { ArrowRight, Info, Laptop, Sparkles } from "lucide-react";
+import { type ReactNode } from "react";
 import { LanguageSwitcher } from "@/i18n/language-switcher";
 import { format } from "@/i18n/messages";
 import { useLocalized, useMessages } from "@/i18n/provider";
+import { showSettingsSection, type SettingsSection } from "@/lib/settings-modal";
+import { mockAiSettings } from "@/mocks/settings";
 import { cn } from "@/lib/utils";
-import type { AiSettingsContent, PrivacyRow } from "@/types/settings";
+import type { PrivacyRow } from "@/types/settings";
 import { AppearanceSettings } from "./appearance";
 import { CopyCommand } from "./copy-command";
 import { SettingsIcon } from "./icons";
 import { AccountCard, AnswerLanguage, YourModels } from "./live-settings";
 import { AskBeforeSearch } from "./ask-before-search";
-import { SettingsNav, type SettingsNavItem } from "./settings-nav";
+import { RulesSettingsEntry } from "@/components/rules/rules-settings-entry";
+import { ModelsManager } from "./models-manager";
 
-const NAV_IDS = [
-  ["account", "account"],
-  ["models", "models"],
-  ["language", "language"],
-  ["appearance", "appearance"],
-  ["privacy", "privacy"],
-  ["about", "about"],
-] as const;
+/**
+ * The Settings dialog's section list (owner: Settings is a modal over the app, not a page). The nav, its order and each
+ * section's content live here; `settings-modal.tsx` draws the dialog. "manage-models" is the Models → Manage view.
+ */
+export const SETTINGS_NAV = [
+  { id: "account", key: "account" },
+  { id: "models", key: "models" },
+  { id: "language", key: "language" },
+  { id: "appearance", key: "appearance" },
+  { id: "privacy", key: "privacy" },
+  { id: "about", key: "about" },
+] as const satisfies readonly { id: SettingsSection; key: string }[];
+
+/** The nav item a view belongs to (Manage models is part of Models). */
+export const navOf = (section: SettingsSection): SettingsSection => (section === "manage-models" ? "models" : section);
 
 const LEAVES: Record<PrivacyRow["level"], string> = {
   none: "bg-success/15 text-success-foreground",
@@ -35,91 +40,58 @@ const LEAVES: Record<PrivacyRow["level"], string> = {
   planned: "bg-foreground/8 text-muted-foreground",
 };
 
-/**
- * The whole Settings page, rendered on the client so it follows the chosen
- * language instantly. `content` carries every language; we pick one here.
- */
-export function SettingsView({ content }: { content: Localized<AiSettingsContent> }) {
-  const ai = useLocalized(content);
+/** One section of Settings, with its current content and behaviour. */
+export function SettingsSectionBody({ section }: { section: SettingsSection }) {
+  const ai = useLocalized(mockAiSettings);
   const m = useMessages();
   const s = m.settings;
-  // Stable per language, so the nav's scroll observer isn't rebuilt every render.
-  const nav = useMemo<SettingsNavItem[]>(() => NAV_IDS.map(([id, key]) => ({ id, label: s.nav[key] })), [s.nav]);
 
-  return (
-    <div className="relative flex-1 overflow-x-clip">
-      <div aria-hidden className="pointer-events-none absolute inset-y-0 left-1/2 w-[1440px] -translate-x-1/2">
-        <Glow tone="blue" className="top-[40px] left-[60px] h-[420px] w-[480px]" blur={120} />
-        <Glow tone="orange" className="top-[900px] left-[900px] h-[460px] w-[520px]" blur={120} duration={22} />
-      </div>
-
-      <header className="sticky top-0 z-40 px-4 pt-4 sm:px-8">
-        <nav className="glass mx-auto flex h-14 max-w-[1180px] items-center justify-between rounded-2xl pr-2 pl-4">
-          <div className="flex items-center gap-3">
-            <Link href="/" aria-label={m.common.lumenHome}>
-              <Logo />
-            </Link>
-            <span className="hidden h-5 w-px bg-border sm:block" />
-            <span className="hidden text-[15px] font-medium text-muted-foreground sm:block">{s.title}</span>
-          </div>
-          <div className="flex items-center gap-1.5">
-            <ThemeToggle />
-            <Link href="/chat" className={cn(buttonVariants({ variant: "ghost", size: "sm" }), "rounded-full")}>
-              <ArrowLeft /> {m.common.backToLumen}
-            </Link>
-          </div>
-        </nav>
-      </header>
-
-      <div className="relative mx-auto grid max-w-[1180px] grid-cols-[minmax(0,1fr)] gap-8 px-4 pt-10 pb-24 sm:px-8 lg:grid-cols-[230px_minmax(0,1fr)] lg:gap-12">
-        <div className="flex min-w-0 flex-col gap-4 lg:sticky lg:top-24 lg:self-start">
-          <h1 className="text-[30px] font-semibold tracking-[-0.8px] text-foreground lg:text-[26px]">{s.title}</h1>
-          <SettingsNav items={nav} />
-        </div>
-
-        <main className="flex min-w-0 flex-col gap-14">
-          <Section id="account" title={s.account.title}>
-            <AccountCard />
-          </Section>
-
-          <Section id="models" title={s.yourModels.title} description={s.yourModels.description}>
-            <YourModels />
-          </Section>
-
-          <Section id="language" title={s.language.title}>
-            <div className="glass flex flex-wrap items-center gap-4 rounded-3xl p-5">
-              <div className="flex min-w-0 flex-1 flex-col">
-                <span className="text-[15px] font-semibold text-foreground">{s.language.label}</span>
-                <span className="text-[13.5px] text-muted-foreground">{m.common.languageHint}</span>
-              </div>
-              <LanguageSwitcher />
+  switch (section) {
+    case "account":
+      return (
+        <Section id="account" title={s.account.title}>
+          <AccountCard />
+        </Section>
+      );
+    case "models":
+      return (
+        <Section id="models" title={s.yourModels.title} description={s.yourModels.description}>
+          <YourModels />
+        </Section>
+      );
+    case "manage-models":
+      return <ModelsManager onBack={() => showSettingsSection("models")} />;
+    case "language":
+      return (
+        <Section id="language" title={s.language.title}>
+          <div className="glass flex flex-wrap items-center gap-4 rounded-3xl p-5">
+            <div className="flex min-w-0 flex-1 flex-col">
+              <span className="text-[15px] font-semibold text-foreground">{s.language.label}</span>
+              <span className="text-[13.5px] text-muted-foreground">{m.common.languageHint}</span>
             </div>
-            <AnswerLanguage />
-          </Section>
-
-          <Section id="appearance" title={s.appearance.title}>
-            <AppearanceSettings />
-          </Section>
-
-          <Section id="privacy" title={s.nav.privacy}>
-            <AskBeforeSearch />
-          </Section>
-
-          {/* Reference material, collapsed: most people never need it. */}
-          <details id="about" className="group scroll-mt-24 rounded-3xl border border-border">
-            <summary className="flex cursor-pointer list-none items-center gap-3 p-5 [&::-webkit-details-marker]:hidden">
-              <span className="flex size-9 items-center justify-center rounded-xl bg-foreground/8 text-foreground">
-                <Info className="size-4" />
-              </span>
-              <span className="flex min-w-0 flex-1 flex-col">
-                <span className="text-[16px] font-semibold text-foreground">{s.about.title}</span>
-                <span className="text-[13.5px] text-muted-foreground">{s.about.description}</span>
-              </span>
-              <ChevronDown className="size-4 text-muted-foreground transition-transform group-open:rotate-180" />
-            </summary>
-
-            <div className="flex flex-col gap-12 px-5 pt-2 pb-6">
-              <Section id="how-it-works" title={ai.explainer.title} description={ai.explainer.body}>
+            <LanguageSwitcher />
+          </div>
+          <AnswerLanguage />
+        </Section>
+      );
+    case "appearance":
+      return (
+        <Section id="appearance" title={s.appearance.title}>
+          <AppearanceSettings />
+        </Section>
+      );
+    case "privacy":
+      return (
+        <Section id="privacy" title={s.nav.privacy}>
+          <AskBeforeSearch />
+          <RulesSettingsEntry />
+        </Section>
+      );
+    case "about":
+      return (
+        <Section id="about" title={s.about.title} description={s.about.description}>
+          <div className="flex flex-col gap-12">
+              <Section sub id="how-it-works" title={ai.explainer.title} description={ai.explainer.body}>
                 <div className="grid gap-3 md:grid-cols-[1fr_auto_1fr_auto_1fr] md:items-stretch">
                   {ai.explainer.points.map((p, i) => (
                     <ExplainerStep key={i} index={i} title={p.title} detail={p.detail} last={i === ai.explainer.points.length - 1} />
@@ -127,7 +99,7 @@ export function SettingsView({ content }: { content: Localized<AiSettingsContent
                 </div>
               </Section>
 
-              <Section id="setup" title={s.setup.title} description={s.setup.description}>
+              <Section sub id="setup" title={s.setup.title} description={s.setup.description}>
                 <div className="glass flex flex-col gap-1 rounded-3xl p-3 sm:p-4">
                   <ol className="flex flex-col">
                     {ai.setup.map((step, i) => (
@@ -147,19 +119,9 @@ export function SettingsView({ content }: { content: Localized<AiSettingsContent
                     ))}
                   </ol>
                 </div>
-                <div className="grid gap-3 sm:grid-cols-3">
-                  {ai.hardware.map((h, i) => (
-                    <div key={i} className="glass flex flex-col gap-1 rounded-2xl p-4">
-                      <span className="flex items-center gap-1.5 text-[12.5px] font-medium text-muted-foreground">
-                        <Cpu className="size-3.5" /> {h.label}
-                      </span>
-                      <span className="text-[14.5px] font-medium text-foreground">{h.value}</span>
-                    </div>
-                  ))}
-                </div>
               </Section>
 
-              <Section id="guardrails" title={s.guardrails.title} description={s.guardrails.description}>
+              <Section sub id="guardrails" title={s.guardrails.title} description={s.guardrails.description}>
                 <div className="grid gap-4 md:grid-cols-2">
                   {ai.guardrails.map((g, i) => (
                     <div key={g.id} className={cn("glass flex flex-col gap-4 rounded-3xl p-5", i === 0 && "md:col-span-2")}>
@@ -189,7 +151,7 @@ export function SettingsView({ content }: { content: Localized<AiSettingsContent
                 </div>
               </Section>
 
-              <Section id="data" title={s.privacy.title} description={s.privacy.description}>
+              <Section sub id="data" title={s.privacy.title} description={s.privacy.description}>
                 <div className="glass overflow-hidden rounded-3xl">
                   <table className="w-full text-left text-[14px]">
                     <thead className="hidden bg-foreground/5 text-[12px] tracking-wide text-muted-foreground uppercase sm:table-header-group">
@@ -224,23 +186,42 @@ export function SettingsView({ content }: { content: Localized<AiSettingsContent
                   <ArrowRight className="size-4 text-muted-foreground transition-transform group-hover:translate-x-0.5" />
                 </Link>
               </Section>
-            </div>
-          </details>
-        </main>
-      </div>
-    </div>
-  );
+          </div>
+        </Section>
+      );
+  }
 }
 
-function Section({ id, title, description, children }: { id: string; title: string; description?: string; children: ReactNode }) {
+function Section({
+  id,
+  title,
+  description,
+  sub = false,
+  children,
+}: {
+  id: string;
+  title: string;
+  description?: string;
+  /** A part inside a section (How Lumen works): a smaller heading one level down. */
+  sub?: boolean;
+  children: ReactNode;
+}) {
+  const H = sub ? "h4" : "h3";
   return (
-    <section id={id} aria-labelledby={`${id}-title`} className="flex scroll-mt-24 flex-col gap-5">
-      <Reveal className="flex flex-col gap-2">
-        <h2 id={`${id}-title`} className="text-[24px] leading-[30px] font-semibold tracking-[-0.5px] text-foreground sm:text-[26px]">
+    <section id={`settings-${id}`} aria-labelledby={`settings-${id}-title`} className="flex flex-col gap-5">
+      <div className="flex flex-col gap-2">
+        <H
+          id={`settings-${id}-title`}
+          className={
+            sub
+              ? "text-[19px] leading-[26px] font-semibold tracking-[-0.3px] text-foreground"
+              : "text-[24px] leading-[30px] font-semibold tracking-[-0.5px] text-foreground sm:text-[26px]"
+          }
+        >
           {title}
-        </h2>
+        </H>
         {description && <p className="max-w-[680px] text-[15.5px] leading-[24px] text-muted-foreground">{description}</p>}
-      </Reveal>
+      </div>
       {children}
     </section>
   );

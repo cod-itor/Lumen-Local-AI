@@ -148,6 +148,8 @@ export interface MessageMeta {
   stats: GenerationStats | null;
   finishReason: FinishReason | null;
   feedback: { rating: 1 | -1; reason: string | null } | null;
+  /** Rule ids that were switched off in the Rules panel for this answer (absent when all were on). */
+  rulesOff?: string[];
 }
 
 export interface MessageDto {
@@ -232,7 +234,19 @@ export interface HarnessTurnRequest {
 
 export interface TurnStartedEvent { turnId: UUID; task: Task; generation: GenerationSide; userMessage: MessageDto | null; expiresAt: Instant; }
 export interface RetryEvent { attempt: number; reason: "INVALID" | "EMPTY"; }
-export interface StatusEvent { stage: TurnStage; detail?: string; }
+/**
+ * Live web-search progress on a `status` event (optional; older servers send none). Titles are plain text (≤ 120
+ * characters), domains are host names only: no URL paths, page text or images.
+ */
+export interface WebStatus {
+  /** With stage SEARCHING: the words being searched. */
+  query?: string;
+  /** Once the search returns: the results that will be read, in order (at most 8). */
+  results?: { title: string; domain: string }[];
+  /** With stage READING: one event when a page starts (OPENING) and one when it ends (READ or SKIPPED). */
+  page?: { index: number; total: number; title: string; domain: string; state: "OPENING" | "READ" | "SKIPPED" };
+}
+export interface StatusEvent { stage: TurnStage; detail?: string; web?: WebStatus; }
 export interface ApprovalEvent { turnId: UUID; kind: "SEARCH_QUERY"; content: string; }
 export interface BlockedEvent { action: "BLOCK" | "SUPPORT"; message: MessageDto | null; refusal: string; categories: string[]; }
 export interface AbstainedEvent { message: MessageDto; }
@@ -255,7 +269,13 @@ export interface TurnResult {
   notice: string | null;
   guardAction: "BLOCK" | "REPLACE" | "SUPPORT" | null;
 }
-export interface ErrorEvent { code: string; message: string; retryable: boolean; }
+export interface ErrorEvent {
+  code: string;
+  message: string;
+  retryable: boolean;
+  /** FEATURE_UNAVAILABLE: `{ feature, reason? }` = the status flag of the feature that is off, and why. */
+  details?: Record<string, unknown> | null;
+}
 
 export interface CompleteTurnRequest {
   content: string;
@@ -373,11 +393,19 @@ export interface ImageClarifyResult { questions: { id: string; question: string;
 export interface ImagePromptResult { prompt: string; originalPrompt: string; originalPromptEnglish: string; }
 
 // ---------------------------------------------------------------- System (API_CONTRACT §4.11)
+/** notInstalled: skipped in ./setup.sh or files missing · notRunning: installed, but Ollama / the search service is not answering. */
+export type FeatureReason = "notInstalled" | "notRunning";
+
 export interface SystemStatusDto {
   backend: { version: string };
   ai: {
     reachable: boolean; profile: "lite" | "full" | null;
-    features: { hostChat: boolean; images: boolean; bgRemoval: boolean; voice: boolean; tts: boolean; translation: boolean; webSearch: boolean; guardClassifier: boolean };
+    features: {
+      hostChat: boolean; documents: boolean; images: boolean; bgRemoval: boolean; voice: boolean; voiceKhmer: boolean;
+      tts: boolean; translation: boolean; webSearch: boolean; guardClassifier: boolean;
+    };
+    /** Why each false flag is false (Amendment 1); a flag missing here counts as notInstalled. */
+    featureReasons?: Record<string, FeatureReason>;
     loadedModels: { name: string; sizeMb: number }[];
     queue: { heavyJobsQueued: number; heavyJobRunning: boolean };
   };

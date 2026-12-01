@@ -8,8 +8,8 @@ import type { LearningPath, LearningStep } from "@/types/learn";
 import { CodeBlock } from "./code-block";
 import { PathCard } from "./path-card";
 import { QuizCard } from "./quiz-card";
+import { DUR, EASE } from "@/lib/motion";
 
-const EASE = [0.22, 1, 0.36, 1] as const;
 
 type QuizState = { questionIndex: number; selectedOptionId?: string };
 
@@ -90,7 +90,7 @@ export function LearnStep({ path }: { path: LearningPath }) {
         </div>
 
         <div className="mx-auto mt-3 w-full max-w-[max(calc(var(--chat-width)+20px),1080px)] shrink-0 pr-4">
-          <Composer placeholder={m.placeholder} showSearch={false} />
+          <Composer placeholder={m.placeholder} searchWeb={false} attach={false} />
           <p className="mt-2 -mb-[5px] text-center text-[11.5px] text-subtle">
             {msgs.common.aiDisclaimer}
           </p>
@@ -102,7 +102,7 @@ export function LearnStep({ path }: { path: LearningPath }) {
 
 const item = {
   hidden: { opacity: 0, y: 8 },
-  show: { opacity: 1, y: 0, transition: { duration: 0.28, ease: EASE } },
+  show: { opacity: 1, y: 0, transition: { duration: DUR.base, ease: EASE } },
 };
 
 /** Lesson content for one step; children fade/rise in with a small stagger. */
@@ -111,7 +111,7 @@ function StepLesson({ step, children }: { step: LearningStep; children: React.Re
     <motion.article
       initial="hidden"
       animate="show"
-      exit={{ opacity: 0, y: -6, transition: { duration: 0.16, ease: EASE } }}
+      exit={{ opacity: 0, y: -6, transition: { duration: DUR.fast, ease: EASE } }}
       variants={{ show: { transition: { staggerChildren: 0.05 } } }}
       className="mx-auto flex w-full max-w-[max(var(--chat-width),1060px)] flex-col gap-[14px] px-4 pt-3 pb-6 min-[860px]:pr-6 min-[860px]:pl-2"
     >

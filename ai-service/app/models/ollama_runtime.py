@@ -13,6 +13,7 @@ import httpx
 from ollama import AsyncClient, ResponseError
 
 from app.config import get_settings
+from app.harness import switches
 from app.harness.budget import est_tokens
 from app.harness.loops import LoopWatcher
 from app.harness.reasoning import StreamReasoningFilter
@@ -79,6 +80,32 @@ def _options(params: dict[str, Any]) -> dict[str, Any]:
     return opts
 
 
+_can_think: dict[str, bool] = {}
+
+
+THINK_RETRY_S = 300.0  # a failed /api/show is asked again after this long (an Ollama update, a model pulled later)
+_think_failed: dict[str, float] = {}  # model → time.monotonic() of the last failed /api/show
+
+
+async def thinks(model: str) -> bool:
+    """True when Ollama reports that the model can reason before answering. Asked once per model; a failure is
+    remembered for THINK_RETRY_S, so an Ollama without /api/show capabilities costs one call, not one per turn."""
+    if model in _can_think:
+        return _can_think[model]
+    failed = _think_failed.get(model)
+    if failed is not None and time.monotonic() - failed < THINK_RETRY_S:
+        return False
+    try:
+        info = await client().show(model)
+    except Exception as e:  # noqa: BLE001 — an old Ollama or a missing model: behave as before
+        log.info("Could not read capabilities of %s: %s", model, type(e).__name__)
+        _think_failed[model] = time.monotonic()
+        return False
+    _think_failed.pop(model, None)
+    _can_think[model] = "thinking" in (getattr(info, "capabilities", None) or [])
+    return _can_think[model]
+
+
 async def warm_up() -> None:
     s = get_settings()
     try:
@@ -102,6 +129,7 @@ async def generate(req: dict[str, Any]) -> AsyncIterator[Event]:
     guard_patterns = [re.compile(p, re.IGNORECASE | re.UNICODE) for p in guard.get("stopPatterns") or []]
     max_chars = int(guard.get("maxOutputChars") or 100_000)
     loop = LoopWatcher(guard.get("loop") or rules().harness["loopDetection"])
+    loop_on = "quality.loop_cut" not in switches.from_request(req, rules())  # the rules panel
     hold = max((len(x) for x in stops), default=1) - 1
 
     sl = slots()
@@ -124,7 +152,9 @@ async def generate(req: dict[str, Any]) -> AsyncIterator[Event]:
 
     start = time.monotonic()
     ttft: float | None = None
-    visible = ""
+    visible = ""  # what the reader sees while streaming (reasoning hidden by the stream filter)
+    raw_parts: list[str] = []  # everything the model wrote: finalize decides the saved answer from it
+    raw_cut: int | None = None  # a cut made on `visible` (stop string, length limit), as a raw position
     emitted = 0
     finish = "STOP"
     last: Any = None
@@ -132,6 +162,10 @@ async def generate(req: dict[str, Any]) -> AsyncIterator[Event]:
     try:
         kwargs: dict[str, Any] = {}
         if profile.get("disableThinking") == "OLLAMA_THINK_FALSE":
+            kwargs["think"] = False
+        elif profile.get("family", "default") == "default" and await thinks(req["target"]["model"]):
+            # A model rules/models.yaml does not know. If it reasons first, the reasoning uses up the answer's
+            # tokens and the user waits for nothing, so it is switched off like for the known families.
             kwargs["think"] = False
         fmt = req.get("outputSchema") if profile.get("jsonSchema") else None
         stream = await client().chat(
@@ -146,7 +180,9 @@ async def generate(req: dict[str, Any]) -> AsyncIterator[Event]:
         stopped = False
         async for chunk in stream:
             last = chunk
-            piece = filt.feed(chunk.message.content or "") if chunk.message else ""
+            text = (chunk.message.content or "") if chunk.message else ""
+            raw_parts.append(text)
+            piece = filt.feed(text)
             if chunk.done:
                 piece += filt.finish()
             if piece:
@@ -155,15 +191,17 @@ async def generate(req: dict[str, Any]) -> AsyncIterator[Event]:
                 visible += piece
             # stop strings (some runtimes ignore them)
             for st in stops:
-                i = visible.find(st)
+                i = visible.find(st) if st else -1
                 if i != -1:
                     visible, finish, stopped = visible[:i], "STOP", True
+                    raw_cut = filt.raw_index(i)
             if not stopped and any(p.search(visible) for p in guard_patterns):
                 finish, stopped = "GUARD_STOP", True
-            if not stopped and loop.feed(visible):
+            if not stopped and loop_on and loop.feed(visible):
                 finish, stopped = "LOOP_STOP", True
             if not stopped and len(visible) > max_chars:
                 visible, finish, stopped = visible[:max_chars], "LENGTH", True
+                raw_cut = filt.raw_index(max_chars)
             safe_end = len(visible) if (stopped or chunk.done) else max(emitted, len(visible) - hold)
             if finish != "GUARD_STOP" and safe_end > emitted:
                 yield "token", {"text": visible[emitted:safe_end]}
@@ -176,6 +214,11 @@ async def generate(req: dict[str, Any]) -> AsyncIterator[Event]:
                 break
     except ResponseError as e:
         log.warning("Ollama error: %s", e)
+        if e.status_code == 404:  # Ollama does not have this model
+            from app import features
+
+            yield "error", features.refusal("hostChat")  # notInstalled: Ollama answered, without this model
+            return
         retry = e.status_code >= 500 if e.status_code else True
         yield "error", {"code": "MODEL_ERROR", "message": "The host model failed to answer.", "retryable": retry}
         return
@@ -203,10 +246,13 @@ async def generate(req: dict[str, Any]) -> AsyncIterator[Event]:
         tps = out_tokens / (total - ttft)
     else:
         tps = None
+    raw = "".join(raw_parts)
     yield (
         "done",
         {
-            "content": visible,
+            # The raw text (reasoning, code and all), cut where the shown text was cut: finalize's strip_reasoning
+            # knows about code, the stream filter does not (HARNESS.md §8.1).
+            "content": raw if raw_cut is None else raw[:raw_cut],
             "finishReason": finish,
             "stats": {
                 "ttftMs": round(ttft * 1000) if ttft is not None else None,

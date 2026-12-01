@@ -46,7 +46,7 @@ def test_router_notes_and_suggestions():
         model_input="",
         current_year=2026,
     )
-    assert g.intents == ["GREETING"] and g.notes == []
+    assert g.intents == ["GREETING"] and g.notes == [r.harness["router"]["notes"]["greeting"]]  # only that note
     d = route(
         r,
         task="MESSAGE",
@@ -62,8 +62,8 @@ def test_router_notes_and_suggestions():
 
 def test_reasoning_stream_filter():
     f = StreamReasoningFilter()
-    out = "".join(f.feed(c) for c in ["Hi <thi", "nk>secret</think> the", "re"]) + f.finish()
-    assert out == "Hi  there"
+    out = "".join(f.feed(c) for c in ["Hi\n<thi", "nk>secret</think> the", "re"]) + f.finish()
+    assert out == "Hi\n there"  # a word-style opener counts at a line start (reasoning.py rule 1)
     assert strip_reasoning("<think>x</think>Answer: yes") == "yes"
 
 

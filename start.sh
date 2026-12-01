@@ -1,22 +1,84 @@
 #!/usr/bin/env bash
-# Start everything; Ctrl+C stops it. Logs are in logs/. Open http://localhost:3000
-set -euo pipefail
-cd "$(dirname "$0")"
-mkdir -p logs
-docker info >/dev/null 2>&1 || { open -a Docker; until docker info >/dev/null 2>&1; do sleep 2; done; }
-docker compose up -d postgres searxng >/dev/null
-ollama list >/dev/null 2>&1 || { open -a Ollama; until ollama list >/dev/null 2>&1; do sleep 2; done; }
+# Starts Lumen (what ./setup.sh installed), opens it in the browser and watches it. Ctrl+C stops what this script
+# started. ./start.sh --status shows what runs; ./start.sh --stop stops it from another terminal.
 
-pids=()
-trap 'echo; echo "Stopping…"; kill "${pids[@]}" 2>/dev/null; wait; exit 0' INT TERM
-UVG=(); [ -d ai-service/models/flux2-klein-4b-mflux-4bit/transformer ] && UVG=(--group images)
-(cd ai-service && exec uv run ${UVG[@]+"${UVG[@]}"} uvicorn app.main:app --host 127.0.0.1 --port 8001) > logs/ai.log 2>&1 & pids+=($!)
-(cd backend && exec java -jar target/*.jar) > logs/backend.log 2>&1 & pids+=($!)
-(cd frontend && NODE_OPTIONS=--max-http-header-size=65536 exec npx next start -p 3000) > logs/frontend.log 2>&1 & pids+=($!)
+if [ -n "${ZSH_EVAL_CONTEXT:-}" ] && case $ZSH_EVAL_CONTEXT in *file*) true ;; *) false ;; esac; then
+  echo "Run it as ./start.sh (not with source)."
+  return 1
+fi
+if [ -z "${LUMEN_REEXEC:-}" ] && { [ -z "${BASH_VERSION:-}" ] || case ":${SHELLOPTS:-}:" in *:posix:*) true ;; *) false ;; esac; }; then
+  unset POSIXLY_CORRECT
+  LUMEN_REEXEC=1 exec bash "$0" "$@"
+fi
+if [ "${BASH_SOURCE[0]}" != "$0" ]; then
+  echo "Run it as ./start.sh (not with source)."
+  return 1
+fi
 
-printf "Starting"; until curl -sf localhost:8080/actuator/health >/dev/null && curl -sf -o /dev/null localhost:3000/login; do
-  printf "."; sleep 2
-  for p in "${pids[@]}"; do kill -0 "$p" 2>/dev/null || { echo; echo "A service stopped — see logs/"; kill "${pids[@]}" 2>/dev/null; exit 1; }; done
-done
-echo; echo "Lumen is running → http://localhost:3000  (Ctrl+C to stop)"
-wait
+lumen_find_root() {
+  local src=${BASH_SOURCE[0]} dir
+  while [ -L "$src" ]; do
+    dir=$(cd -P "$(dirname "$src")" && pwd)
+    src=$(readlink "$src")
+    case $src in /*) ;; *) src="$dir/$src" ;; esac
+  done
+  cd -P "$(dirname "$src")" && pwd
+}
+
+start_usage() {
+  cat <<'EOF'
+Usage: ./start.sh [options]
+
+Starts Lumen: the database and search (Docker), Ollama, the AI service, the backend and the website, then opens
+http://localhost:3000 and keeps watching. Nothing is downloaded; run ./setup.sh first.
+
+  --status     show what is running, and who started it
+  --stop       stop what ./start.sh started (from another terminal)
+  --no-open    do not open the browser
+  --no-color   plain text (NO_COLOR=1 works too)
+  --help       this text
+
+The backend gets 1 GB of memory; LUMEN_BACKEND_MEMORY=2g ./start.sh gives it more.
+EOF
+}
+
+main() {
+  LUMEN_ROOT=$(lumen_find_root) || exit 1
+  local f mode=start
+  for f in common features envfile scan tools run; do
+    if [ ! -f "$LUMEN_ROOT/scripts/lib/$f.sh" ]; then
+      echo "LUMEN-INCOMPLETE  scripts/lib/$f.sh is missing: this copy of Lumen is incomplete."
+      echo "      Do:   Get a complete copy again: git clone (or git pull) in a new folder, then ./setup.sh"
+      exit 1
+    fi
+    # shellcheck source=/dev/null
+    . "$LUMEN_ROOT/scripts/lib/$f.sh"
+  done
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --status) mode=status ;;
+      --stop) mode=stop ;;
+      --no-open) OPT_NO_OPEN=1 ;;
+      --no-color) LUMEN_NO_COLOR=1 ;;
+      --dry-run) LUMEN_DRY_RUN=1 ;;
+      --help | -h) start_usage; exit 0 ;;
+      *) echo "Unknown option: $1"; start_usage; exit 2 ;;
+    esac
+    shift
+  done
+  init_output
+  cd "$LUMEN_ROOT" || exit 1
+  if [ "$(lumen_uid)" = 0 ]; then
+    echo "LUMEN-ROOT  Do not run start.sh with sudo or as root: run it as yourself (./start.sh)."
+    exit 1
+  fi
+  S_OS=$(lumen_os)
+  case $mode in
+    status) status_main ;;
+    stop) stop_main ;;
+    *) start_main ;;
+  esac
+  exit $?
+}
+
+main "$@"

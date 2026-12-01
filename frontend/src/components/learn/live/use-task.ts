@@ -9,7 +9,7 @@ import type { HarnessTurnRequest } from "@/types/api";
 export function useLearnTask() {
   const session = useSession();
   const [stage, setStage] = useState<string | null>(null);
-  const [error, setError] = useState<{ code: string; message: string } | null>(null);
+  const [error, setError] = useState<{ code: string; message: string; feature?: string; reason?: string; retryable?: boolean } | null>(null);
   const running = useRef(false);
 
   const run = useCallback(
@@ -27,7 +27,7 @@ export function useLearnTask() {
         const out = await runTask({ ...req, providerId: provider.id } as HarnessTurnRequest, provider, {
           onProgress: (p) => setStage(p.stage ?? null),
         });
-        if (!out.ok) setError({ code: out.code, message: out.message });
+        if (!out.ok) setError({ code: out.code, message: out.message, feature: out.feature, reason: out.reason, retryable: out.retryable });
         else if (out.result.status !== "COMPLETED") {
           setError({ code: out.result.status, message: out.result.notice ?? "" });
           return { ok: false, code: out.result.status, message: out.result.notice ?? "", retryable: true };

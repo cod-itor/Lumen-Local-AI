@@ -57,6 +57,11 @@ Every non-2xx JSON response has this shape:
 }
 ```
 `message` is safe to show to the user. `details` is optional and code-specific.
+A refusal for a feature of this computer (`FEATURE_UNAVAILABLE`) has `details: { feature, reason }`: `feature` is a key of
+`SystemStatusDto.ai.features` (§4.11; also `voiceKhmer`, `tts`), and `reason` is `notInstalled` (not set up: run
+`./setup.sh`) or `notRunning` (installed, but Ollama or the search service is stopped: run `./start.sh`; only `hostChat`,
+`documents` and `webSearch`). Only these two keys are passed on from the AI service. A `notRunning` refusal can succeed once
+the program runs again; the client shows its own EN/KM text from `feature` and `reason`.
 
 ### 3.2 Error codes
 
@@ -80,12 +85,12 @@ Every non-2xx JSON response has this shape:
 | 410 | `TURN_EXPIRED` | Turn older than its `expiresAt` | — |
 | 413 | `PAYLOAD_TOO_LARGE` | Upload or completion over the limit | `{ maxBytes }` |
 | 415 | `UNSUPPORTED_MEDIA_TYPE` | Upload type not allowed | `{ allowed: [...] }` |
-| 422 | `SCHEMA_INVALID` | The model output of a turn was invalid (JSON schema/semantic checks, missing lesson heading) or empty, and another attempt is allowed | `{ reason: 'INVALID' \| 'EMPTY', errors: [...], attemptsLeft, repairMessages }` (§6.4) |
+| 422 | `SCHEMA_INVALID` | The model output of a turn was invalid (JSON schema/semantic checks, missing lesson heading, a MESSAGE answer without the table or list the user asked for — once) or empty, and another attempt is allowed | `{ reason: 'INVALID' \| 'EMPTY', errors: [...], attemptsLeft, repairMessages }` (§6.4) |
 | 422 | `RULES_INVALID` | `POST /api/admin/reload-rules`: the new rules failed validation; the old rules stay active | `{ errors: [...] }` |
 | 422 | `URL_NOT_ALLOWED` | A REMOTE_URL provider address fails the safety check | `{ reason }` |
 | 429 | `RATE_LIMITED` | Too many requests (also sets `Retry-After` header) | `{ retryAfterSeconds }` |
 | 429 | `QUOTA_EXCEEDED` | Daily/storage quota reached | `{ quota, limit }` |
-| 503 | `FEATURE_UNAVAILABLE` | Host-only feature while the host has no such model (e.g. image generation in `lite`) | `{ feature }` |
+| 503 | `FEATURE_UNAVAILABLE` | A feature that is not installed on this computer (e.g. image generation in `lite`), or installed but its program is not running | `{ feature, reason }` (§3.1) |
 | 503 | `AI_SERVICE_UNAVAILABLE` | Backend cannot reach the AI service | — |
 | 503 | `PROVIDER_UNAVAILABLE` | HOST/REMOTE_URL provider cannot generate right now | `{ providerKind }` |
 | 504 | `AI_TIMEOUT` | AI service did not answer in time | — |
@@ -285,6 +290,7 @@ interface MessageMeta {
   stats: GenerationStats | null;
   finishReason: FinishReason | null;
   feedback: { rating: 1 | -1; reason: string | null } | null;
+  rulesOff?: string[];                   // assistant: ids of the rules that were off when this answer was made (§4.12); absent when none
 }
 
 interface MessageDto {
@@ -401,7 +407,18 @@ interface HarnessTurnRequest {
 interface TurnStartedEvent { turnId: UUID; task: Task; generation: GenerationSide; userMessage: MessageDto | null; expiresAt: Instant; }
 // userMessage (MESSAGE only) = the user message being answered: newly saved for `content`/`editOf`, the existing one for `regenerateOf`/`answerOf`
 interface RetryEvent { attempt: number; reason: 'INVALID' | 'EMPTY'; }   // SERVER generation starts another attempt: discard the streamed text
-interface StatusEvent { stage: TurnStage; detail?: string; }
+interface StatusEvent {
+  stage: TurnStage;
+  detail?: string;
+  web?: {                                              // web turns only; clients that ignore it keep working
+    query?: string;                                    // with stage SEARCHING: the words being searched
+    results?: { title: string; domain: string }[];     // once the search returns: the results that will be read, in order (at most 8)
+    page?: { index: number; total: number; title: string; domain: string;
+             state: 'OPENING' | 'READ' | 'SKIPPED' };   // with stage READING: one event when a page starts and one when it ends
+  };
+}
+// web: title = plain text (control characters removed, at most 120 characters); domain = the host name only;
+// index = the page's position in results. No URL paths, no page text, no images.
 interface ApprovalEvent { turnId: UUID; kind: 'SEARCH_QUERY'; content: string; }
 interface BlockedEvent { action: 'BLOCK' | 'SUPPORT'; message: MessageDto | null; refusal: string; categories: string[]; }
 interface AbstainedEvent { message: MessageDto; }
@@ -424,7 +441,7 @@ interface TurnResult {
   notice: string | null;            // user-facing text when status is BLOCKED/FAILED for non-MESSAGE tasks, or FAILED for MESSAGE
   guardAction: 'BLOCK' | 'REPLACE' | 'SUPPORT' | null;   // set when status is BLOCKED; SUPPORT → show `notice`/`message` in the calm support style
 }
-interface ErrorEvent { code: string; message: string; retryable: boolean; }
+interface ErrorEvent { code: string; message: string; retryable: boolean; details?: { feature?: string; reason?: 'notInstalled' | 'notRunning' }; } // details as in §3.1; a notRunning refusal is retryable
 
 interface CompleteTurnRequest {
   content: string;                  // ≤ 32 KB UTF-8; raw model output (the server strips reasoning again)
@@ -532,13 +549,43 @@ interface SystemStatusDto {
   backend: { version: string };
   ai: {
     reachable: boolean; profile: 'lite' | 'full' | null;
-    features: { hostChat: boolean; images: boolean; bgRemoval: boolean; voice: boolean; tts: boolean; translation: boolean; webSearch: boolean; guardClassifier: boolean };
+    features: { hostChat: boolean; documents: boolean; images: boolean; bgRemoval: boolean; voice: boolean; voiceKhmer: boolean; tts: boolean; translation: boolean; webSearch: boolean; guardClassifier: boolean };
+    featureReasons: { [feature: string]: 'notInstalled' | 'notRunning' }; // one entry per feature that is false; {} while reachable is false
     loadedModels: { name: string; sizeMb: number }[];
     queue: { heavyJobsQueued: number; heavyJobRunning: boolean };
   };
 }
 interface GuardEventDto { id: UUID; userId: UUID; stage: 'INPUT' | 'OUTPUT'; action: GuardAction; categories: string[]; rule: string; excerpt: string; providerKind: ProviderKind | null; model: string | null; profile: GuardProfile; createdAt: Instant; }
 ```
+- `documents`: Ollama is reachable and the embedding model is in its list.
+- `voiceKhmer`: `voice` is true and the Khmer Whisper folder is complete.
+- `featureReasons`: why a flag is false, read from the AI service's `/capabilities`: `notInstalled` (not set up) or
+  `notRunning` (installed, but Ollama or the search service does not answer; only `hostChat`, `documents`, `webSearch`).
+  A missing key, or an older AI service without the map, counts as `notInstalled`.
+
+### 4.12 Rules panel
+
+```ts
+type LocalizedText = { EN: string; KM: string };   // same uppercase keys as MessageDto.translations; KM falls back to EN
+
+interface RulesDto {
+  canSwitch: boolean;                 // false when the server setting GUARDRAIL_TOGGLES forbids switching
+  disabled: string[];                 // ids currently off for this account; always [] while canSwitch is false
+  groups: {
+    id: 'SAFETY' | 'QUALITY' | 'PROTECTION';
+    title: LocalizedText; description: LocalizedText;
+    rules: { id: string; title: LocalizedText; description: LocalizedText; locked: boolean;
+             lockedReason?: LocalizedText;            // present for locked rules only
+             enabled: boolean }[];                    // false = switched off for this account
+  }[];
+  rulesVersion: string;
+}
+```
+- The list is the AI service's rule catalogue (generated from `rules/` and the harness steps), never a copy kept by the
+  server or the client. Rule ids are stable strings chosen by the AI service.
+- An id stored for the account that is no longer in the catalogue, or is now locked, does not count as off.
+- Every turn of the account is run with its `disabled` rules switched off, except Model Test cases (always every rule
+  on) and while `canSwitch` is false (nothing is off). The AI service ignores locked and unknown ids on its side too.
 
 ---
 
@@ -564,7 +611,7 @@ data: {"stage":"RETRIEVING"}
 | Event | Data | Terminal | Meaning |
 |---|---|---|---|
 | `turn` | `TurnStartedEvent` | no | Always first. For MESSAGE it includes the saved user message. |
-| `status` | `StatusEvent` | no | Progress for the UI (search steps, "Checking sources…"). `QUEUED` while a SERVER generation waits for a free slot; `detail` = the queue position as a string, e.g. `"2"`. |
+| `status` | `StatusEvent` | no | Progress for the UI (search steps, "Checking sources…"). `QUEUED` while a SERVER generation waits for a free slot; `detail` = the queue position as a string, e.g. `"2"`. A web turn's `SEARCHING` / `READING` events may carry `web` (the search words, the results being read, one page starting or ending; pages are read in parallel, so page events interleave). The server passes on only the keys of `StatusEvent`, at most 8 results and 120 characters per title. |
 | `sources` | `SourceDto[]` | no | Sources that the answer may cite (RAG/WEB). Sent before generation. |
 | `tools` | `ToolResultDto[]` | no | Calculator/date results computed by code. |
 | `approval` | `ApprovalEvent` | **yes** | Ask the user to approve/edit the web search query, then call `/approval`. |
@@ -590,10 +637,12 @@ If the job is already finished when the client connects, the server sends `done`
 Job `error.code` values (show `message`; it is already user-facing):
 | Job type | Codes |
 |---|---|
-| `INGEST` | `SCANNED_PDF` (no selectable text; OCR not supported), `EMPTY_DOCUMENT`, `TOO_MANY_PAGES` (> 300), `PARSE_FAILED`, `EMBED_FAILED` |
-| `IMAGE`, `VARIATION`, `BG_REMOVAL` | `GUARD_BLOCKED`, `FEATURE_UNAVAILABLE` |
-| any | `AI_SERVICE_UNAVAILABLE`, `AI_TIMEOUT`, `INTERNAL_ERROR` (`retryable: true` for the first two) |
+| `INGEST` | `SCANNED_PDF` (no selectable text; OCR not supported), `EMPTY_DOCUMENT`, `TOO_MANY_PAGES` (> 300), `PARSE_FAILED`, `EMBED_FAILED`, `FEATURE_UNAVAILABLE` (Documents not installed, or Ollama not running: `details: { feature, reason }`) |
+| `IMAGE`, `VARIATION`, `BG_REMOVAL` | `GUARD_BLOCKED`, `FEATURE_UNAVAILABLE` (`details: { feature, reason }`) |
+| any | `AI_SERVICE_UNAVAILABLE`, `AI_TIMEOUT`, `INTERNAL_ERROR` (`retryable: true` for the first two, and for `FEATURE_UNAVAILABLE` with `reason: notRunning`) |
 A failed INGEST job also sets the document's `status = FAILED` and `error = message`; a cancelled INGEST job sets `status = FAILED` and `error = "Upload cancelled."`.
+A failure that is not about the file while Documents are off becomes `FEATURE_UNAVAILABLE` with the reason the AI service
+reports. The `error` event sent to a client that connects after the job ended has the same `code`, `message` and `details`.
 
 ---
 
@@ -619,7 +668,7 @@ Validation: `name` 1–60 chars; `email` valid, ≤ 254 chars, stored lower-case
 | Method | Path | Auth | Request | Success |
 |---|---|---|---|---|
 | GET | `/api/settings` | Auth | — | `200 SettingsDto` |
-| PATCH | `/api/settings` | Auth | Partial `SettingsDto` (any subset of fields) | `200 SettingsDto` |
+| PATCH | `/api/settings` | Auth | Partial `SettingsDto` (any subset of fields) | `200 SettingsDto`; 503 `FEATURE_UNAVAILABLE` when `defaultProviderId` is the HOST provider while host chat is off |
 
 Validation: `temperature` null or 0.0–1.0; `timezone` must be a valid IANA zone; `defaultProviderId` must be one of the user's providers (null is rejected). `defaultProviderId` has no column of its own: GET returns the id of the user's provider with `isDefault = true` (or null if there is none), and PATCH with an id does exactly what `POST /api/providers/{id}/default` does.
 
@@ -732,9 +781,9 @@ The client appends `repairMessages` to the prepared `messages`, generates again 
 | POST | `/api/providers` | Auth | `{ name, kind, baseUrl?, model, apiKey?, makeDefault? }` | `201 ProviderDto` | 400, 422 `URL_NOT_ALLOWED`, 503 `FEATURE_UNAVAILABLE` (REMOTE_URL disabled) |
 | PATCH | `/api/providers/{id}` | Auth | `{ name?, baseUrl?, model?, apiKey? }` | `200 ProviderDto` | |
 | DELETE | `/api/providers/{id}` | Auth | — | `204` | 409 `CANNOT_DELETE_HOST` |
-| POST | `/api/providers/{id}/default` | Auth | — | `200 ProviderDto` | |
+| POST | `/api/providers/{id}/default` | Auth | — | `200 ProviderDto` | 503 `FEATURE_UNAVAILABLE` for HOST while host chat is off |
 | POST | `/api/providers/{id}/test-result` | Auth | `{ ok, checks: {name, ok, message}[], modelInfo?: {name, family?, parameterSize?, quantization?, contextLength?} }` | `200 ProviderDto` | 409 for HOST/REMOTE_URL |
-| POST | `/api/providers/{id}/test` | Auth | — | `200 ProviderDto` | 409 for BROWSER/LOCAL_OLLAMA |
+| POST | `/api/providers/{id}/test` | Auth | — | `200 ProviderDto` | 409 for BROWSER/LOCAL_OLLAMA; 503 `FEATURE_UNAVAILABLE` for HOST while host chat is off |
 
 Rules:
 - `kind = HOST` cannot be created by the client. On `GET /api/providers`, if the AI service reports host chat models and the user has no HOST provider, the backend creates one (`name = "Host model"`, `model = AI default`).
@@ -747,7 +796,7 @@ Rules:
 
 | Method | Path | Auth | Request | Success | Errors |
 |---|---|---|---|---|---|
-| POST | `/api/documents` | Auth | `multipart/form-data` field `file` | `201 UploadResponse` | 413, 415, 429 `QUOTA_EXCEEDED` |
+| POST | `/api/documents` | Auth | `multipart/form-data` field `file` | `201 UploadResponse` | 413, 415, 429 `QUOTA_EXCEEDED`, 503 `FEATURE_UNAVAILABLE` (documents not installed or not running) |
 | GET | `/api/documents?page=&size=` | Auth | — | `200 PageResponse<DocumentDto>` | |
 | GET | `/api/documents/{id}` | Auth | — | `200 DocumentDto` | |
 | GET | `/api/documents/{id}/file` | Auth | — | `200` original file, `Content-Disposition: inline` | |
@@ -759,6 +808,7 @@ Rules:
 | POST | `/api/jobs/{id}/cancel` | Auth | — | `200 JobDto` | 409 if already finished |
 
 Upload rules: allowed types `application/pdf`, `application/vnd.openxmlformats-officedocument.wordprocessingml.document`, `text/plain`, `text/markdown` (by extension `.pdf .docx .txt .md` **and** content sniffing); max 25 MB; max 300 pages. The filename is sanitized (BACKEND.md §9.3).
+The same file again (same SHA-256 for this user): a READY copy is returned with `duplicate: true` and `jobId: null`; a FAILED copy is indexed again (status back to `UPLOADED`, a new INGEST job, `duplicate: false`, no quota check); otherwise a new document is stored.
 
 ### 6.7 Images (`ImageController`, `FileController`)
 
@@ -781,7 +831,7 @@ The job result (`JobDto.result`) for IMAGE/VARIATION/BG_REMOVAL is `{ images: Im
 
 | Method | Path | Auth | Request | Success |
 |---|---|---|---|---|
-| POST | `/api/voice/token` | Auth | — | `200 { token, expiresAt }` (single use, 60 s) |
+| POST | `/api/voice/token` | Auth | — | `200 { token, expiresAt }` (single use, 60 s) or `503 FEATURE_UNAVAILABLE` (voice not installed; `details: { feature: "voice", reason }`) |
 | WS | `/ws/voice?token=<token>` | token | binary + JSON frames (below) | — |
 | POST | `/api/voice/tts` | Auth | `{ text: string (1–1000), lang: 'EN' \| 'KM' }` | `200 audio/wav` or `503 FEATURE_UNAVAILABLE` |
 
@@ -789,7 +839,7 @@ WebSocket protocol (`/ws/voice`, same origin, `wss://` in production; Next.js re
 1. Client → `{"type":"start","lang":"EN"|"KM"|"AUTO","sampleRate":16000}` (text frame).
 2. Server → `{"type":"ready"}`.
 3. Client → binary frames: 16-bit little-endian mono PCM at 16 kHz, 512 samples (1024 bytes) per frame.
-4. Server → `{"type":"partial","text":"..."}` about once per second while speech continues; `{"type":"final","text":"...","language":"en"}` after ~0.8 s of silence; `{"type":"error","code":"...","message":"..."}` with `code` = `VOICE_BUSY` (all transcription slots in use; try again), `FEATURE_UNAVAILABLE` (voice off on this server) or `INTERNAL_ERROR`.
+4. Server → `{"type":"partial","text":"..."}` about once per second while speech continues; `{"type":"final","text":"...","language":"en"}` after ~0.8 s of silence; `{"type":"error","code":"...","message":"...","details"?:{"feature":"...","reason":"..."}}` with `code` = `VOICE_BUSY` (all transcription slots in use; try again), `FEATURE_UNAVAILABLE` (voice off on this server; `details` as in §3.1, `feature` = `voice` or `voiceKhmer`) or `INTERNAL_ERROR`. `lang: "KM"` without the Khmer model gets the `voiceKhmer` frame before `ready` and the server closes; in `AUTO`, an utterance detected as Khmer without the Khmer model gets the `voiceKhmer` frame and the socket stays open (the next utterance is detected again).
 5. Client → `{"type":"stop"}` to finish early (server sends a `final` for any buffered speech, then closes).
 Limits: 60 s per utterance, 5 min per connection, 1 connection per user; the server closes with code 1008 on violation.
 
@@ -828,7 +878,7 @@ Quiz rules: a step becomes `DONE` and the next step `CURRENT` when a quiz score 
 | Method | Path | Auth | Request | Success |
 |---|---|---|---|---|
 | GET | `/api/evals/suites` | Auth | — | `200 EvalSuiteDto[]` |
-| POST | `/api/evals/runs` | Auth | `{ providerId, suite: 'core', mode: EvalMode }` | `201 EvalRunDto` (`caseIds` in run order) |
+| POST | `/api/evals/runs` | Auth | `{ providerId, suite: 'core', mode: EvalMode }` | `201 EvalRunDto` (`caseIds` in run order); 503 `FEATURE_UNAVAILABLE` (documents off, or a HOST provider while host chat is off) |
 | GET | `/api/evals/runs?providerId=&page=&size=` | Auth | — | `200 PageResponse<EvalRunDto>` |
 | GET | `/api/evals/runs/{id}` | Auth | — | `200 EvalRunDetailDto` |
 | POST | `/api/evals/runs/{id}/cancel` | Auth | — | `200 EvalRunDto` |
@@ -844,6 +894,13 @@ Running a test: the frontend loops over `caseIds` and, for each case that has no
 | GET | `/api/admin/guard-events?page=&size=&stage=&category=` | ADMIN | `200 PageResponse<GuardEventDto>` |
 | GET | `/api/admin/feedback?page=&size=&rating=` | ADMIN | `200 PageResponse<{ messageId, rating, reason, createdAt, excerpt }>` |
 | POST | `/api/admin/reload-rules` | ADMIN | `200 { rulesVersion: string, loadedAt: Instant }`; `422 RULES_INVALID { errors }` if the new rules fail validation (the old rules stay active) |
+
+### 6.12 Rules panel (`RulesController`)
+
+| Method | Path | Auth | Request | Success | Errors |
+|---|---|---|---|---|---|
+| GET | `/api/rules` | Auth | — | `200 RulesDto` (§4.12) | `503 AI_SERVICE_UNAVAILABLE` (no catalogue without the AI service) |
+| PATCH | `/api/rules` | Auth | `{ disabled: string[] }` (the whole list, ≤ 500 ids of ≤ 100 chars; `[]` turns everything back on; repeats are dropped) | `200 RulesDto` | `403 FORBIDDEN` when `GUARDRAIL_TOGGLES` is false (checked first); `400 VALIDATION_ERROR` for an unknown or locked id, `details: { fields: { disabled }, unknown: string[], locked: string[] }`; `503 AI_SERVICE_UNAVAILABLE` |
 
 ---
 

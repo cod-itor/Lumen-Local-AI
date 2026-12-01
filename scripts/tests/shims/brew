@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+. "$(dirname "$0")/_lib.sh"
+log_call "$@"
+case $1 in
+  --version) echo "Homebrew 7.0.12"; exit 0 ;;
+  info) exit 0 ;;
+  install)
+    [ -f "$S/fail.brew" ] && { echo "Error: Download failed"; exit 1; }
+    for a in "$@"; do last=$a; done
+    case $last in docker-desktop) t=docker ;; ollama-app) t=ollama ;; temurin@21) t=java ;; *) t=$last ;; esac
+    [ -n "${LUMEN_FAKE_MISSING_FILE:-}" ] && grep -vx "$t" "$LUMEN_FAKE_MISSING_FILE" >"$LUMEN_FAKE_MISSING_FILE.new" && mv "$LUMEN_FAKE_MISSING_FILE.new" "$LUMEN_FAKE_MISSING_FILE"
+    [ -n "${LUMEN_FAKE_MISSING_FILE:-}" ] && [ -f "$LUMEN_FAKE_MISSING_FILE.new" ] && mv "$LUMEN_FAKE_MISSING_FILE.new" "$LUMEN_FAKE_MISSING_FILE"
+    echo "==> Installed $last"; exit 0 ;;
+esac
+exit 0

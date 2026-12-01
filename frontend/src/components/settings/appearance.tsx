@@ -7,11 +7,13 @@ import { ChatWidthDialog } from "@/components/app/chat-width-dialog";
 import { Button } from "@/components/ui/button";
 import { useMessages } from "@/i18n/provider";
 import { useChatWidth } from "@/lib/chat-width";
+import { useHydrated } from "@/lib/use-hydrated";
 import { cn } from "@/lib/utils";
 
 /** Theme + chat width, with the same live width dialog as the app. */
 export function AppearanceSettings() {
-  const { resolvedTheme, setTheme } = useTheme();
+  const { resolvedTheme: saved, setTheme } = useTheme();
+  const resolvedTheme = useHydrated() ? saved : undefined; // known only after hydration
   const width = useChatWidth();
   const [open, setOpen] = useState(false);
   const t = useMessages().settings.appearance;

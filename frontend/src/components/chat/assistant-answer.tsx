@@ -9,13 +9,14 @@ import type { Localized } from "@/i18n/config";
 import { format } from "@/i18n/messages";
 import type { AnswerBlock, AssistantMessage, InlineSegment, Source } from "@/types/chat";
 import { SourceFavicon } from "./source-favicon";
+import { DUR, EASE } from "@/lib/motion";
 
-export const EASE = [0.22, 1, 0.36, 1] as const;
+export { EASE };
 
 /** Child variant for the staggered fade + rise. */
 export const riseItem = {
   hidden: { opacity: 0, y: 8 },
-  show: { opacity: 1, y: 0, transition: { duration: 0.3, ease: EASE } },
+  show: { opacity: 1, y: 0, transition: { duration: DUR.base, ease: EASE } },
 };
 
 type CiteHandlers = {

@@ -1,17 +1,20 @@
 "use client";
 
-import { AnimatePresence, motion } from "motion/react";
+import { ChevronRight } from "lucide-react";
+import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { ModelNotice, setupErrorText } from "@/components/app/setup-notice";
 import { Markdown } from "@/components/chat/markdown";
 import { Icon } from "@/components/icon";
 import { useMessages, useTranslate } from "@/i18n/provider";
-import { api, ApiError } from "@/lib/api";
+import { api, ApiError, retryableRefusal } from "@/lib/api";
+import { useOptionalStatus } from "@/lib/status";
 import { cn } from "@/lib/utils";
 import type { LearningPathDto, LearningStepDto, PlanDto, QuizDto, Task } from "@/types/api";
 import { LiveQuiz } from "./live-quiz";
 import { useLearnTask } from "./use-task";
+import { DUR, EASE } from "@/lib/motion";
 
-const EASE = [0.22, 1, 0.36, 1] as const;
 const btnPrimary =
   "bg-primary-fill rounded-[12px] px-4 py-[9px] text-[13.5px] font-medium whitespace-nowrap transition-[filter] hover:brightness-110 disabled:opacity-40";
 const btnGhost =
@@ -114,6 +117,8 @@ export function LearnPath({
           <TaskError
             code={task.error.code}
             message={task.error.message}
+            feature={task.error.feature}
+            reason={task.error.reason}
             onRetry={() => void runPathTask(path.nextAction === "ASK" ? "LEARN_QUESTION" : "LEARN_PLAN")}
           />
         ) : path.state === "INTERVIEWING" ? (
@@ -137,13 +142,31 @@ function Working({ label }: { label: string }) {
   );
 }
 
-function TaskError({ code, message, onRetry }: { code: string; message: string; onRetry: () => void }) {
-  const m = useMessages().app.learn.live;
-  const text = code === "NO_MODEL" ? m.noModel : code === "GUARD_BLOCKED" ? message : message || m.failed;
+function TaskError({
+  code,
+  message,
+  feature,
+  reason,
+  onRetry,
+}: {
+  code: string;
+  message: string;
+  feature?: string;
+  reason?: string;
+  onRetry: () => void;
+}) {
+  const msgs = useMessages();
+  const status = useOptionalStatus();
+  const m = msgs.app.learn.live;
+  if (code === "NO_MODEL") return <ModelNotice model={{ kind: "none" }} className="my-4" />;
+  const setup = setupErrorText(msgs.app.setup, code, feature, reason, status);
+  const text = setup ?? (code === "GUARD_BLOCKED" ? message : message || m.failed);
+  // Not installed: retrying can't help until ./setup.sh; not running: Try again after ./start.sh.
+  const canRetry = code !== "GUARD_BLOCKED" && retryableRefusal(code, reason);
   return (
     <div className="flex flex-col items-start gap-2 py-4">
       <p className="text-[13.5px] text-muted-foreground">{text}</p>
-      {code !== "GUARD_BLOCKED" && code !== "NO_MODEL" && (
+      {canRetry && (
         <button type="button" onClick={onRetry} className={btnGhost}>
           {m.retry}
         </button>
@@ -204,7 +227,7 @@ function Interview({ path, onPath }: { path: LearningPathDto; onPath: (p: Learni
           key={path.interview.length}
           initial={{ opacity: 0, y: 8 }}
           animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.28, ease: EASE }}
+          transition={{ duration: DUR.base, ease: EASE }}
           className="glass flex flex-col gap-3 rounded-[20px] p-[18px]"
         >
           <span className="text-[12px] text-muted-foreground tabular-nums">
@@ -352,10 +375,10 @@ function Study({ path, onPath }: { path: LearningPathDto; onPath: (p: LearningPa
           className="relative h-[6px] w-full overflow-hidden rounded-[3px] bg-foreground/8"
         >
           <motion.div
-            className="bg-brand-gradient absolute inset-y-0 left-0 rounded-[3px]"
+            className="bg-brand-gradient absolute inset-0 origin-left rounded-[3px]"
             initial={false}
-            animate={{ width: `${(path.progress.done / Math.max(1, total)) * 100}%` }}
-            transition={{ duration: 0.3, ease: EASE }}
+            animate={{ scaleX: path.progress.done / Math.max(1, total) }}
+            transition={{ duration: DUR.base, ease: EASE }}
           />
         </div>
         <ol className="flex flex-col gap-1.5">
@@ -414,6 +437,12 @@ function Lesson({
   const m = useMessages().app.learn.live;
   const task = useLearnTask();
   const [quiz, setQuiz] = useState<QuizDto | null>(null);
+  // Quiz focus (owner): starting a quiz folds the lesson away; the learner can open it again at any time.
+  const [focus, setFocus] = useState(false);
+  const [lessonOpen, setLessonOpen] = useState(true);
+  const [submitted, setSubmitted] = useState(false);
+  const reduce = useReducedMotion();
+  const lessonId = `lesson-${step.id}`;
   const tried = useRef(false);
 
   const write = useCallback(async () => {
@@ -432,6 +461,9 @@ function Lesson({
 
   const newQuiz = async () => {
     setQuiz(null);
+    setFocus(true);
+    setLessonOpen(false);
+    setSubmitted(false);
     const out = await task.run({ task: "QUIZ", target: { type: "LEARNING_STEP", id: step.id }, taskInput: { count: 5 } });
     if (out?.ok) setQuiz(out.result.data as QuizDto);
   };
@@ -444,24 +476,71 @@ function Lesson({
     <motion.article
       initial={{ opacity: 0, y: 8 }}
       animate={{ opacity: 1, y: 0 }}
-      exit={{ opacity: 0, y: -6, transition: { duration: 0.16, ease: EASE } }}
-      transition={{ duration: 0.28, ease: EASE }}
+      exit={{ opacity: 0, y: -6, transition: { duration: DUR.fast, ease: EASE } }}
+      transition={{ duration: DUR.base, ease: EASE }}
       className="flex min-w-0 max-w-[var(--chat-width)] flex-1 flex-col gap-4"
     >
       <h2 className="text-[22px] leading-[28px] font-semibold text-foreground">{step.title}</h2>
       <p className="text-[13.5px] text-muted-foreground">{step.summary}</p>
       {step.contentStatus === "READY" && step.content ? (
-        <Markdown text={step.content} />
+        <>
+          {focus && (
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <button
+                type="button"
+                aria-expanded={lessonOpen}
+                aria-controls={lessonId}
+                onClick={() => setLessonOpen((o) => !o)}
+                className="flex items-center gap-1.5 rounded-[10px] px-2 py-1 text-[13px] font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-2"
+              >
+                <motion.span
+                  aria-hidden
+                  className="flex"
+                  animate={{ rotate: lessonOpen ? 90 : 0 }}
+                  transition={{ duration: reduce ? 0 : DUR.fast, ease: EASE }}
+                >
+                  <ChevronRight size={14} strokeWidth={2.2} />
+                </motion.span>
+                {lessonOpen ? m.hideLesson : m.showLesson}
+              </button>
+              {!lessonOpen && !submitted && <span className="text-[12.5px] text-muted-foreground">{m.lessonHidden}</span>}
+            </div>
+          )}
+          <AnimatePresence initial={false}>
+            {(!focus || lessonOpen) && (
+              <motion.div
+                key="lesson"
+                id={lessonId}
+                initial={{ height: 0, opacity: 0 }}
+                animate={{ height: "auto", opacity: 1 }}
+                exit={{ height: 0, opacity: 0 }}
+                transition={{ duration: reduce ? 0 : DUR.base, ease: EASE }}
+                className="overflow-hidden"
+              >
+                <Markdown text={step.content} />
+              </motion.div>
+            )}
+          </AnimatePresence>
+        </>
       ) : task.busy && !quiz ? (
         <Working label={m.working.lesson} />
       ) : task.error ? (
-        <TaskError code={task.error.code} message={task.error.message} onRetry={() => void write()} />
+        <TaskError
+          code={task.error.code}
+          message={task.error.message}
+          feature={task.error.feature}
+          reason={task.error.reason}
+          onRetry={() => void write()}
+        />
       ) : null}
 
       {step.contentStatus === "READY" && (
         <div className="flex flex-col gap-3 pt-2">
           {quiz ? (
-            <LiveQuiz quiz={quiz} onSubmitted={() => void afterQuiz()} onRetake={() => void newQuiz()} />
+            <LiveQuiz key={quiz.id} quiz={quiz} onSubmitted={() => {
+                setSubmitted(true);
+                void afterQuiz();
+              }} onRetake={() => void newQuiz()} />
           ) : task.busy ? (
             <Working label={m.working.quiz} />
           ) : (

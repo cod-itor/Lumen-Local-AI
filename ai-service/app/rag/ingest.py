@@ -16,7 +16,7 @@ from app.errors import ServiceError
 from app.harness.language import detect_language
 from app.models.embeddings import BATCH, doc_text, embed
 from app.rag.chunking import chunk_pages
-from app.rag.parse import clean, parse
+from app.rag.parse import clean, is_text_file, parse
 from app.state import rules
 
 Event = tuple[str, dict[str, Any]]
@@ -45,7 +45,9 @@ async def ingest(req: dict[str, Any]) -> AsyncIterator[Event]:
     raw, paginated = await asyncio.to_thread(parse, path, str(req.get("mime") or ""))
     # Cleaning, chunking and file writes are CPU/disk work (seconds for a long PDF): keep them off the event loop
     # so token streams, heartbeats and the voice socket of other requests keep moving.
-    pages = await asyncio.to_thread(clean, raw, r.guardrails)
+    # Markdown and text files keep their lines (tables, lists, headings, code); PDF and DOCX are joined as before
+    structured = is_text_file(path, str(req.get("mime") or ""))
+    pages = await asyncio.to_thread(lambda: clean(raw, r.guardrails, keep_lines=structured))
     if not any(p.strip() for p in pages):
         raise ServiceError("EMPTY_DOCUMENT", "This document has no text.", 422)
 
@@ -62,7 +64,7 @@ async def ingest(req: dict[str, Any]) -> AsyncIterator[Event]:
     yield "progress", {"stage": "PARSING", "current": 1, "total": 1}
 
     language = detect_language("\n".join(pages)[:20000], r.harness)
-    chunks = await asyncio.to_thread(chunk_pages, pages, paginated, r.harness)
+    chunks = await asyncio.to_thread(lambda: chunk_pages(pages, paginated, r.harness, structured=structured))
     if not chunks:
         raise ServiceError("EMPTY_DOCUMENT", "This document has no text.", 422)
     # Translation of Khmer chunks (text_en) arrives with the translation model (phase 8); injection scoring with

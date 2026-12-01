@@ -10,6 +10,7 @@ import com.learnai.mapper.UserMapper;
 import com.learnai.repository.ModelProviderRepository;
 import com.learnai.repository.UserRepository;
 import com.learnai.repository.UserSettingsRepository;
+import com.learnai.service.ProviderService;
 import com.learnai.service.SettingsService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
@@ -27,6 +28,7 @@ public class SettingsServiceImpl implements SettingsService {
     private final UserRepository users;
     private final UserMapper mapper;
     private final ModelProviderRepository providers;
+    private final ProviderService providerService;
 
     @Override
     @Transactional
@@ -37,6 +39,12 @@ public class SettingsServiceImpl implements SettingsService {
     @Override
     @Transactional
     public SettingsDto update(UUID userId, UpdateSettingsRequest r) {
+        // The default first: setDefault waits for the user's provider lock, and no user_settings row is locked yet.
+        if (r.defaultProviderId() != null) {
+            providers.findByIdAndUserId(r.defaultProviderId(), userId).orElseThrow(
+                    () -> ApiException.validation("defaultProviderId", "defaultProviderId must be one of your providers"));
+            providerService.setDefault(userId, r.defaultProviderId()); // refuses HOST while host chat is off
+        }
         UserSettings s = load(userId);
         if (r.theme() != null) s.setTheme(r.theme());
         if (r.uiLanguage() != null) s.setUiLanguage(r.uiLanguage());
@@ -52,15 +60,6 @@ public class SettingsServiceImpl implements SettingsService {
             s.setTimezone(r.timezone());
         }
         if (r.showSpeedStats() != null) s.setShowSpeedStats(r.showSpeedStats());
-        if (r.defaultProviderId() != null) {
-            var p = providers.findByIdAndUserId(r.defaultProviderId(), userId).orElseThrow(
-                    () -> ApiException.validation("defaultProviderId", "defaultProviderId must be one of your providers"));
-            providers.clearDefault(userId);
-            var fresh = providers.findById(p.getId()).orElseThrow();
-            fresh.setDefaultProvider(true);
-            providers.saveAndFlush(fresh);
-            s = load(userId);
-        }
         return mapper.toDto(s, defaultProviderId(userId));
     }
 

@@ -12,7 +12,9 @@ _BLANKS = re.compile(r"\n{3,}")
 
 
 def clean_assistant(text: str) -> str:
-    text = _EXACT.sub("", _CITATION.sub("", text))
+    from app.features import strip_translation_notes
+
+    text = _EXACT.sub("", _CITATION.sub("", strip_translation_notes(text)))
     return _BLANKS.sub("\n\n", _SPACES.sub(" ", text)).strip()
 
 

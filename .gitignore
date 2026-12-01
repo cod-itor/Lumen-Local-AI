@@ -24,3 +24,7 @@ ai-service/models/
 # Java
 backend/target/
 logs/
+
+# setup.sh / start.sh: saved choices, build stamps, what a run started, step logs; the old website build while rebuilding
+.lumen/
+frontend/.next.lumen-old/

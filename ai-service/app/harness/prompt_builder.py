@@ -22,7 +22,10 @@ def final_user_message(
     notes: list[str],
     reminder: str | None,
     injection_suspected: bool,
+    format_hint: str | None = None,
 ) -> str:
+    """`format_hint` repeats the format the user asked for ("(Required format: exactly one sentence.)") right after
+    their text, where a small model reads it last."""
     blocks: list[str] = []
     if tools:
         blocks.append("TOOL RESULTS (computed exactly by the app):\n" + "\n".join(f"- {t}" for t in tools))
@@ -31,10 +34,14 @@ def final_user_message(
     blocks += notes
     if task == "MESSAGE" and pipeline == "CHAT":
         blocks.append(f"USER MESSAGE:\n{text}" if (tools or notes) else text)
+        if format_hint:
+            blocks.append(format_hint)
         if injection_suspected and reminder:
             blocks.append(reminder)
     elif task == "MESSAGE":
         blocks.append(f"QUESTION: {text}")
+        if format_hint:
+            blocks.append(format_hint)
         if reminder:
             blocks.append(reminder)
     else:
@@ -66,7 +73,11 @@ def build_messages(
     notes: list[str],
     history: list[dict[str, str]],
     injection_suspected: bool,
+    format_hint: str | None = None,
+    with_example: bool = True,
 ) -> tuple[list[dict[str, str]], int]:
+    """`with_example=False`: a question about the chat itself; the mode's example dialogue would read as earlier
+    messages of this chat (llama3.2 answered "what was my first question" with the example's question)."""
     harness = rules.harness
     factor = float(profile.get("tokenFactor", 1.0))
     ctx = int(profile["contextWindow"])
@@ -75,7 +86,7 @@ def build_messages(
     def est(s: str) -> int:
         return est_tokens(s, harness, factor)
 
-    with_example = ctx > harness["budgets"]["dropExampleAtContextWindow"]
+    with_example = with_example and ctx > harness["budgets"]["dropExampleAtContextWindow"]
     system = system_message(rules.system, mode, variables, with_example)
     if est(system) > harness["budgets"]["systemMaxShare"] * avail and with_example:
         system = system_message(rules.system, mode, variables, False)
@@ -101,6 +112,7 @@ def build_messages(
             notes=notes,
             reminder=reminder,
             injection_suspected=injection_suspected,
+            format_hint=format_hint,
         )
 
     core = user_msg(text)

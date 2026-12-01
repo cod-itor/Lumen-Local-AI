@@ -1,6 +1,6 @@
 # rules/harness.yaml — numeric settings and patterns for the harness (HARNESS.md).
 # Values marked [CALIBRATE] must be re-tuned with scripts/calibrate.py (HARNESS.md §13.2).
-version: 8
+version: 18
 
 tokenEstimate:
   asciiCharsPerToken: 3.6
@@ -15,7 +15,7 @@ budgets:
   evidenceMaxShare: 0.75
   evidenceMaxTokens: 2400
   dropExampleAtContextWindow: 2048
-  historyMaxMessages: { CHAT: 12, RAG: 4, WEB: 4 }
+  historyMaxMessages: { CHAT: 12, RAG: 4, WEB: 4, CONVERSATION: 20 }   # CONVERSATION: questions about the chat itself
   historyMessageMaxChars: 1200
 
 answerLength:     # MESSAGE task only; other tasks always use their mode's values (HARNESS.md §7.6)
@@ -44,7 +44,8 @@ router:
       - '\b(today''s|current) (date|day|time)\b'
       - '\bwhat day (of the week )?(is|was|will be)\b'
       - '\bhow many days (until|till|to|before|between|from)\b'
-      - 'ថ្ងៃនេះ.*ថ្ងៃអ្វី'
+      - 'ថ្ងៃនេះ.*ថ្ងៃ(អ្វី|អី)'
+      - 'ខែ\s{0,2}(អ្វី|អី)'
       - 'ម៉ោងប៉ុន្មានហើយ'
     CURRENT_INFO:
       - '\b(latest|newest|recent|recently|breaking|tonight|yesterday|tomorrow|this (week|month|year)|right now|currently|current|today)\b'
@@ -60,14 +61,77 @@ router:
     DOC_REFERENCE:
       - '\b(my|this|the|uploaded|attached) (document|doc|pdf|file|notes|slides|textbook)\b'
       - 'ឯកសារ'
+    # Questions about this chat itself: never searched; answered from this chat's earlier messages (router.conversation).
+    CONVERSATION:
+      - '\b(do|did|can) (you|u) (still |even )?(remember|recall)\b'
+      - '\bwhat (did|have|do) (i|we) (just |already )?(ask(ed)?|say|said|talk(ed)? about|discuss(ed)?|tell|told|mention(ed)?)( you| about)?\b'
+      - '\b(what|which) (was|were|is) (my|our) (very )?(first|last|previous|earlier|original|1st) (question|message|questions|messages|topic)\b'
+      - '\b(summar(y|ise|ize)|recap)( of)? (our|this|the) (chat|conversation|discussion)\b'
+      - '\b(summar(ise|ize)|recap) (what )?we (talked|discussed|said)\b'
+      - '\bwhat(''s| is) my name\b'
+      - '\b(do|did) (you|u) know (my name|who i am)\b'
+      - 'ខ្ញុំ\s{0,2}ឈ្មោះ\s{0,2}(អ្វី|អី)'
+      - 'អ្នក\s{0,2}(នៅ\s{0,2})?ចាំ'
+      - 'យើង\s{0,2}(បាន\s{0,2})?(និយាយ|ពិភាក្សា)\s{0,2}(អំពី|ពី)\s{0,2}(អ្វី|អី)'
+      - 'សំណួរ\s{0,2}(ដំបូង|មុន|ទីមួយ)\s{0,2}(របស់\s{0,2})?ខ្ញុំ'
+    # The user doubts the last answer: the earlier question is checked again (rules/modes/verify.md, verify: below).
+    # Whole message only, so "is that correct grammar: …" or "are you sure-footed animals…" are ordinary questions.
+    CHALLENGE:
+      - '^\W{0,3}(but[\s,]{1,3})?((are|r) )?(you|u) (really |100% |completely |absolutely )?(sure|certain|positive)\b.{0,60}$'
+      - '^\W{0,3}(is|was|are) (that|this|it) (still )?(true|correct|right|accurate|the case|up to date)\b.{0,30}$'
+      - '^\W{0,3}(is|was|are) (that|this|it|your answer|the answer|that information|this information|that info|that answer|this answer) (really |actually |even )?(right|correct|true|accurate)\W{0,12}$'
+      - '^\W{0,3}(really|seriously|for real|is that so|are you kidding)\W{0,3}$'
+      - '^\W{0,3}(i think )?(that''s|that is|this is|it''s|it is|you''re|you are|your answer is) (wrong|incorrect|not (right|correct|true|accurate)|false|mistaken)\b.{0,60}$'
+      - '^\W{0,3}(wrong|incorrect|not true|false)\W{0,3}$'
+      - '^\W{0,3}(i don''t think so|i doubt (it|that)|that doesn''t sound right|that can''t be right|(please )?(double[- ]?check|re-?check|fact[- ]?check|verify|check)( (it|that|this|your answer))?( again)?)\W{0,3}$'
+      - '^\W{0,3}(តើ\s{0,2})?(អ្នក\s{0,2})?(ប្រាកដ|ពិត\s{0,2}មែន|ត្រឹមត្រូវ)\s{0,2}(ទេ|មែនទេ|ឬទេ|ឬ\s{0,2}អត់)\W{0,3}$'
+      - '^\W{0,3}(នោះ\s{0,2})?(ខុស|មិន\s{0,2}ត្រឹមត្រូវ)\s{0,2}(ហើយ|ទេ)?\W{0,3}$'
+    # The user asks where the last answer came from: the earlier question is searched again and answered with sources.
+    SOURCE_REQUEST:
+      - '^\W{0,3}((what|which) (is|are|was|were) )?(your |the )?(sources?|references?|citations?|evidence)( (for|of) (that|this|it|your answer))?( please)?\W{0,3}$'
+      - '^\W{0,3}where (did|do|does) (you|u|that|this|it) (get|find|read|learn|come) (that|this|it|from)( from)?\W{0,3}$'
+      - '^\W{0,3}(can you |could you |please )?(cite|give|show|list|share)( me)? (a |the |your |some )?(sources?|references?|citations?|links?)( (for|of) (that|this|it))?( please)?\W{0,3}$'
+      - '^\W{0,3}(តើ\s{0,2})?(បាន\s{0,2})?មក\s{0,2}ពី\s{0,2}(ណា|ឯណា)\W{0,3}$'
+      - '^\W{0,3}(តើ\s{0,2})?(ប្រភព|ឯកសារយោង)\s{0,2}(ពី\s{0,2})?(ណា|អ្វី|មកពីណា)?\W{0,3}$'
     GREETING:
       - '^\s*(hi|hello|hey|yo|thanks|thank you|thx|good (morning|afternoon|evening|night)|bye|goodbye)[\s!.,?]*$'
+      # casual and stretched spellings, alone or with "what's up / how are you" ("heyyy wassup", "yo sup bro")
+      - '^\W{0,3}((h+i+|h+e+l+o+|h+e+y+|y+o+|hiya|howdy|sup|wa+s+u+p+|wazz?up|what''?s up|whats up|wsg|how (are|r) (you|u|ya)( doing)?|how''?s it going|bro|bong|dude|guys|there|lol|everyone)[\s!.,?~]{0,5}){1,4}$'
       - '^\s*(សួស្តី|ជំរាបសួរ|អរគុណ)[\s!.,?]*$'
   notes:
-    current_info: "NOTE: This question may need up-to-date information that you may not have. If so, say so and suggest turning on web search."
+    current_info: "NOTE: This question may need up-to-date information that you may not have. If so, say plainly that you don't know or may be out of date, suggest turning on web search, and keep the answer to two or three sentences."
+    # A web-search turn that fell back to a chat answer, on every question (not only CURRENT_INFO): the search ran and
+    # gave nothing usable, or it could not run. The model must not claim it cannot search ("I don't have real-time
+    # access") — the app did search; it says so in one sentence, then answers from what it knows.
+    web_no_results: "NOTE: A web search was done for this question, but it returned no usable results this time. Start with one short sentence saying only that the web search did not return results this time; give no reason for it. Then answer from what you know and say the details may be out of date; for something that changes, such as weather, prices or news, give what is usually true instead of a current value. Never say that you cannot search the web or have no internet or real-time access."
+    web_unavailable: "NOTE: A web search was tried for this question, but it returned no results this time. Start with one short sentence saying only that the web search did not return results this time; give no reason for it (no \"technical limitations\", no \"due to\"). Then answer from what you know and say the details may be out of date; for something that changes, such as weather, prices or news, give what is usually true instead of a current value. Never say that you cannot search the web or have no internet or real-time access."
+    # A message that is only a greeting: a short reply. Without it llama3.2 invents earlier talk in a new chat ("you
+    # were asking me some questions earlier", "we were looking at Tuesday's schedule").
+    greeting: "NOTE: The user only greeted you. Greet them back in one or two short sentences and ask what they would like to learn or talk about. Say nothing else."
     image_request: "NOTE: The user wants an image. You cannot create images in this chat. Tell them to use the Image tab. You may describe what the image could show."
     doc_reference: "NOTE: The user mentions a document, but no documents are attached to this chat. Tell them to open the Documents tab to ask about their files."
-  notePriority: [doc_reference, image_request, current_info]
+    # Added by code (prepare), before the other notes, for CONVERSATION / CHALLENGE / SOURCE_REQUEST turns.
+    conversation: "NOTE: This question is about this conversation. Answer only from the earlier messages of this chat shown here. You can only see this chat, not other chats or earlier sessions. If what the user asks about is not in them, say that you can't see it."
+    challenge_unchecked: "NOTE: The user asks whether your earlier answer is right, and it could not be checked against sources now. Say which parts you are sure of and which you are not. Do not change your answer unless you see a real mistake, and say exactly what was wrong."
+    challenge_tool: "NOTE: The user asks whether your earlier answer is right. The app calculated it again in TOOL RESULTS. If your earlier answer matches, write one sentence that starts with \"Yes, \" and gives the calculation and its value; if not, start with \"I was wrong:\" and give the value from TOOL RESULTS."
+    source_request: "NOTE: The user asks for the sources of your earlier answer. Answer the earlier question again, briefly, from the REFERENCE DATA, and cite every fact."
+  notePriority: [web_tried, doc_reference, image_request, current_info]
+  # CONVERSATION turns: more of the chat is sent (budgets.historyMaxMessages.CONVERSATION), and older messages that
+  # match the question are added from the up-to-40 messages the backend sends ("what was my first question" → the
+  # first user message; "what is my name" → a message where the user said it).
+  conversation:
+    firstPatterns: ['\b(first|1st|very first|original)\b', 'ដំបូង|ទីមួយ']
+    # "what was my first question" when the first message was "my name is Dara": the first message that asks
+    # something is named too.
+    questionPatterns: ['\?\s*$', '^\W*(what|who|whom|whose|when|where|why|how|which|is|are|was|were|can|could|do|does|did|should|explain|describe|tell|give|define|list|compare|summari[sz]e|write|help)\b']
+    recallPatterns:  # earlier messages that say who the user is
+      - '\b(my name is|i am called|i''m called|call me)\b'
+      - '\b(i am|i''m) (a |an )?\w+ (student|teacher|years? old)\b'
+      - 'ខ្ញុំ\s{0,2}ឈ្មោះ'
+    historyWindow: 40              # the backend sends at most this many earlier messages (a shorter chat is whole)
+    recallMax: 3                   # extra older messages at most
+    recallChars: 600               # each is cut to this length
+    minSharedWords: 1              # an older message is added when it shares this many content words with the question
   # A message that only asks for more about the previous question ("tell me more", "check the web", "answer in
   # Khmer", "you're not telling me") is answered about the last earlier user message that is not itself one of these:
   # web search and document retrieval use that question, and the model sees it. Matched on the whole message.
@@ -77,6 +141,7 @@ router:
     - '^\W*(please\W+)?(check|search|look|google)( it| this| that)?( up)?( on)?( the)?( web| internet| online)?( for (it|this|that|me))?( again)?\W*$'
     - '^\W*(you(''re| are)?|u|that''s|this is|it''s) (not|didn''t|did not|don''t|do not) (telling|tell|answer(ing)?|helpful|right|correct|what i (asked|want(ed)?))\b.*$'
     - '^\W*(not what i (asked|want(ed)?)|wrong|that''s wrong|that is wrong|no)\W*$'
+    - '^\W*(but\W+|so\W+)?(why\W+)?(did ?n''?t|did not|can''?t|could ?n''?t|why not)\W+(you|u)\W+(do|use|check|run|try)?\W*(the|a)?\W*(web ?search|search|google|internet|web)\b.*$'
     - '^\W*(please\W+)?(answer|reply|say|write|tell me|explain|translate)?( it| that| this)?\s*(in|into) (khmer|english)( please)?\W*$'
     - '^\W*(ពន្យល់|ប្រាប់)?(បន្ថែម|លម្អិត|ម្តងទៀត)\W*$'
   # Asking for an answer in a language switches that turn's output language (the model writes English and the app
@@ -131,9 +196,87 @@ retrieval:
   sendWholeUpToChunks: 5
 
 web:
-  maxResults: 8
+  maxResults: 10
+  # The same query (and safe-search level) within this many seconds reuses the earlier SearXNG result instead of
+  # asking the engines again; a minimum gap is kept between two requests to SearXNG (requests wait their turn).
+  # Both keep a chat or a test run from getting the engines to suspend the app.
+  searchCacheSeconds: 300
+  minSecondsBetweenSearches: 3
+  searchTimeoutSeconds: 10      # the whole SearXNG request (its engines get 8 s each, infra/searxng/settings.yml)
+  # No result while every failing engine reports one of these (the SearXNG error text, lower case): a passing condition
+  # on a slow connection, so the same query is tried once more after the gap. Suspended / CAPTCHA / access denied /
+  # too many requests are not retried (asking again only keeps the engine blocked).
+  transientEngineErrors: [timeout, connection error]
+  # The site shown for a snippet-only result (Brave: its link is Brave's redirect without the real host): the last
+  # part of the title after one of these separators when it is short ("… | AccuWeather", "… - Met Office"), else the
+  # search engine's name. A title cut with "..." has no site name.
+  snippetSiteName:
+    separators: [" | ", " – ", " — ", " - ", " :: "]
+    maxWords: 3
+    maxChars: 32
+    engineNames: {brave: Brave Search}
+    fallback: Search result
+  # A search with no result, or with results but no usable page, is tried once more with a simpler query: these words
+  # removed ("what is the weather like in cambodia" → "weather cambodia"), still keeping the gap above.
+  retryDropWords: [what, whats, what's, who, whos, who's, when, where, which, why, how, is, are, was, were, do, does, did, can, could, would, will, should, the, a, an, of, in, on, at, to, for, about, like, me, my, i, you, your, tell, explain, please, pls, know, want, there, it, its, this, that, any, some, right, now, today, currently, please]
+  retryMinWords: 1
+  # When a page cannot be fetched or gives no usable text (weather, sport and price sites are mostly scripts), the
+  # search result's own title and snippet is used as a lower-trust source: same normalisation and injection filter,
+  # same evidence budget, its rank multiplied by snippetWeight, its source header marked "search result snippet".
+  snippetMinChars: 60
+  snippetMaxChars: 600
+  snippetWeight: 0.85
   safesearch: { STANDARD: 1, STRICT: 2, TEST: 1 }
-  maxPagesToFetch: 5
+  # Source trust (HARNESS.md §7.4): a site's level by its domain. A pattern matches the domain and its subdomains
+  # ("wikipedia.org" → "km.wikipedia.org"); a suffix matches the end of the host (".gov" → "data.gov"). First match
+  # wins in this order: block domains, high, good, block words, low. Words match a whole host label or a "-" part of
+  # one ("bali-hotels.com", "hotels.example"), never above a high/good domain or suffix. The model never sees
+  # the level; it moves pages and chunks up or down, and an answer with no HIGH or GOOD source gets a caution line.
+  trust:
+    weights: { HIGH: 0.6, GOOD: 0.3, NEUTRAL: 0.0, LOW: -0.5 }
+    # page order before fetching: 1 - (rank-1)/maxResults + trust weight (+ freshness for current-info questions)
+    # chunk order after embedding: similarity + rerank.trust * weight + rerank.fresh * freshness, only for chunks at or
+    # above minSimilarity (below it, similarity alone)
+    rerank: { trust: 0.08, fresh: 0.05 }
+    minSimilarity: 0.30
+    high:
+      suffixes: [.gov, .gov.kh, .mil, .edu, .edu.kh, .ac.uk, .int]
+      domains: [wikipedia.org, britannica.com, who.int, un.org, unesco.org, worldbank.org, imf.org, adb.org, nasa.gov,
+        nature.com, nih.gov,
+        gov.kh, nbc.gov.kh, apsaraauthority.gov.kh, rupp.edu.kh]          # Cambodian public bodies
+    good:
+      domains: [reuters.com, apnews.com, bbc.com, bbc.co.uk, aljazeera.com, theguardian.com, nytimes.com,   # news
+        phnompenhpost.com, khmertimeskh.com, cambodianess.com, kiripost.com, voacambodia.com, rfa.org,      # Cambodian news
+        thmeythmey.com, kohsantepheapdaily.com.kh, dap-news.com, freshnewsasia.com,
+        khanacademy.org, nationalgeographic.com, smithsonianmag.com]                                        # learning
+    low:
+      domains: [booking.com, agoda.com, expedia.com, hotels.com, tripadvisor.com, airbnb.com, klook.com,  # travel sales
+        getyourguide.com, viator.com,
+        amazon.com, ebay.com, aliexpress.com, shopee.com, lazada.com,                                      # shops
+        facebook.com, instagram.com, tiktok.com, x.com, twitter.com, reddit.com, quora.com, medium.com]    # social, forums
+      words: [hotel, resort, villa, tour, travel, booking, shop, store]
+    block:
+      domains: [pinterest.com, chegg.com, coursehero.com, brainly.com, brainly.ph, brainly.in, studocu.com]  # no text / homework sites
+      # adult and gambling sites are never read (a high/good domain or suffix still wins; "sex" is left out so sex
+      # education sites stay readable)
+      words: [porn, xxx, casino, gambling, betting, poker]
+    # added under a web answer whose cited sources (all sources when it cites none) are all NEUTRAL or LOW
+    caution:
+      EN: "These sources are not well-known reference or news sites; check important facts elsewhere."
+      KM: "ប្រភពទាំងនេះមិនមែនជាគេហទំព័រឯកសារយោង ឬព័ត៌មានដែលល្បីទេ សូមពិនិត្យការពិតសំខាន់ៗនៅកន្លែងផ្សេងទៀត។"
+  # Freshness: 1 for a page dated within freshDays, falling to 0 at staleDays; an undated page gets `undated`.
+  # Current-info questions use it when ordering pages; every web turn uses it when ordering chunks.
+  freshness:
+    freshDays: 30
+    staleDays: 365
+    undated: -0.1
+    # current-info question, every source staleDays old or undated: a NOTE for the model, and a line under an answer
+    # that gives a number without any year
+    staleNote: "The newest source is from {year}; say the year of any figure."
+    figuresLine:
+      EN: "(Figures from sources dated {year}.)"
+      KM: "(តួលេខពីប្រភពដែលចុះកាលបរិច្ឆេទឆ្នាំ {year}។)"
+  maxPagesToFetch: 8            # fetched in parallel; also the results the live view shows (at most 8)
   maxPerDomain: 2
   fetchTimeoutSeconds: 8
   maxPageBytes: 2000000
@@ -142,12 +285,243 @@ web:
   skipExtensions: [".zip", ".exe", ".dmg", ".apk", ".mp4", ".mp3", ".iso"]
   minPageChars: 200
   chunkTokens: 300
-  maxChunks: 5
+  maxChunks: 8                  # ceiling; the shared evidence budget (budgets) decides how many go in
   maxChunksPerPage: 2          # chunks of one page are merged into one numbered source
   cacheHours: 24
-  queryMaxWords: 20
+  queryMaxWords: 12             # a good query is a few words; the contract allows 200 characters
   queryMaxChars: 200
+  # HARNESS.md §7.4 step 1. A message that is a complete question is searched on its own; the last real question
+  # (followup.topic: never a complaint, challenge, thanks, format request or conversation question) is used only when
+  # the message cannot stand alone, and then what is missing is filled in, not two sentences glued together.
+  query:
+    # dropped from every query: question filler, verbs of asking, articles, prepositions, connectives
+    dropWords: [what, whats, what's, who, whos, who's, whom, which, is, are, was, were, am, be, been, do, does, did, the, a, an, of, in, on, at, to, for, from, about, like, and, or, but, also, so, then, please, pls, plz, can, could, would, will, should, you, u, ya, me, my, i, im, i'm, tell, explain, describe, give, show, know, want, wanna, need, let, us, any, some, info, information, idea, ok, okay, um, uh, hmm, just, really, actually, wait, have, has, had, get, got, instead, say, dont, don't, idk, understand, mean]
+    # words that need an earlier question to make sense; dropped from the query
+    pronouns: [he, she, it, they, him, her, his, hers, its, their, theirs, them, this, that, these, those, there, one, ones]
+    # time and degree words: kept in the query, but they alone are not a question ("right now", "and today?")
+    modifierWords: [now, right, today, tonight, tomorrow, yesterday, currently, current, latest, recent, recently, still, again, more, other, else, too, then, this, week, month, year, exactly, less]
+    prepositions: [of, in, on, at, for, from, about, near]
+    # an ellipsis that continues the last question with something new ("and germany?", "what about Thailand",
+    # "how about in 2020"); the new thing replaces what followed the last preposition of that question
+    ellipsisPatterns: ['^\W{0,3}(and|or|but|also|then|so)\b', '^\W{0,3}(what|how) about\b', '^\W{0,3}(same|what) (for|with)\b', '^\W{0,3}(ចុះ|ហើយ)']
+    contextMaxContentWords: 3    # a message with a pronoun and at most this many content words needs the last question
+    queryMinWords: 2             # fewer content words than this: keep the question words ("what is spring")
+    longSentenceWords: 6         # a longer sentence is cut to its last clause that is a question
+  maxChunksEmbeddedPerPage: 16  # only the first ~17,000 characters of a page are embedded (bounds the wait)
+  # Courtesy and address words are removed from a search query (and from the earlier question it is joined with), so
+  # "thank you so much" after a question never becomes "explain what a noun is thank you so much".
+  queryStripPatterns: ['\b(thank (you|u)( so much| very much| a lot)?|thanks( a lot| so much)?|thx|tysm|ty|please|pls|plz|okay|ok|bro|bong|sir|madam|teacher)\b[!.,]*', 'អរគុណ(ច្រើន)?|សូម',
+    # a format request is not part of the topic ("what is photosynthesis in one sentence": "one" is not a pronoun)
+    '\b(in|with|using) (exactly |just |only |a |one |two |three |four |five |\d{1,2} )?(short |single |simple )?(sentences?|words?|bullet points?|bullets|paragraphs?)\b',
+    '\b(as|in) a (short )?(table|list|numbered list|bulleted list|bullet list)\b',
+    '\b(in )?(under|less than|fewer than|at most|max(imum)?) \d{1,4} words\b']
   fillerPrefixes: ["please", "can you", "could you", "would you", "tell me", "show me", "find", "search for", "look up", "i want to know", "do you know"]
+  # Web search is on by default in chat, so the search decision runs on every chat turn that asks for it (never for
+  # Model Test cases; HARNESS.md §7.4.0). A message is searched when a `search` signal says it needs outside, fresh
+  # or local facts, or when it is a knowledge question (`search.knowledge`); everything else is answered as CHAT. Checked in this order: forceWith → a second question
+  # with a signal (searches) → skip.intents → search.never → an explicit search request or link (searches) →
+  # pointing back at the last answer → calculation / tool result → a signal (searches) → a knowledge question
+  # (searches) → otherwise skips.
+  skip:
+    intents: [GREETING, IMAGE_REQUEST, LEARNING_REQUEST, CONVERSATION]
+    # These are decided on the EARLIER question (the topic), not on the message: it is searched again, unless its own
+    # rules skip it (a calculation or a date is computed again by the tool instead).
+    forceWith: [CHALLENGE, SOURCE_REQUEST]
+    withToolResult: [MATH, DATETIME]              # only when the calculator / date tool answered and one thing is asked
+    # The date tool always reports the current date: a DATETIME question skips only when the tool computed something
+    # (a weekday, days until/between) or the question is about now ("how many days until Khmer New Year" searches).
+    datetimeNowPatterns: ['\b(now|today|tonight|right now|at the moment|time is it|date is it|day is it)\b', 'ថ្ងៃនេះ', 'ម៉ោងប៉ុន្មាន']
+    # MATH skips only when the message is just the calculation: no word is left after removing numbers, symbols and
+    # these words ("what is 20% of the population of Cambodia" keeps "population", "cambodia" → search).
+    mathFillerWords: [what, whats, s, is, are, was, the, a, an, of, and, plus, minus, times, multiplied, divided, by, over, into, to, from, add, added, subtract, subtracted, take, away, percent, percentage, per, cent, calculate, compute, work, out, solve, how, much, many, equals, equal, makes, make, result, answer, value, sum, total, product, difference, quotient, square, root, sqrt, cubed, squared, power, x, please, pls, can, could, you, tell, me, give, find, i, need, know, want, get, it, this, that, one, two, three, four, five, six, seven, eight, nine, ten, eleven, twelve, twenty, thirty, forty, fifty, hundred, thousand, million, billion, half, quarter, third, point, decimal, mod, modulo, remainder]
+    # A second question with a search signal ("what is 15 × 4 and what is the gold price today") searches even though
+    # the calculator answered the first part.
+    secondQuestionPatterns:
+      - '\?[^?]{3,}\?'
+      - '\b(and|also|plus|but|then)[\s,]{1,3}(who|what|whats|what''s|when|where|which|why|how|whose|is|are|was|were|does|do|did|can|could|tell me|explain|give me)\b'
+      - '[,;:]\s{0,3}(who|what|when|where|which|why|how|whose|tell me|explain)\b'
+      - 'ហើយ.{0,40}(នរណា|ពេលណា|ហេតុអ្វី|យ៉ាងដូចម្តេច|អ្វី)'
+    # Whole message; only when the chat already has an earlier answer: rewrite / translate / reformat it, or only
+    # change the language. The tail may hold only format words, so "summarize that paper: …", a URL or a named
+    # topic ("simplify the explanation of quantum computing") still searches.
+    patterns:
+      - '^\W{0,3}(please[\s,]{1,3})?((can|could|would|will) you[\s,]{1,3})?(rewrite|re-write|rephrase|reword|paraphrase|simplify|shorten|summari[sz]e|condense|translate|reformat|redo|proofread)[\s,]{1,3}(it|this|that|them|these|those|your (answer|reply|response|explanation)|the (answer|above|reply|response|explanation|last (answer|reply|one)|previous (answer|reply|one)))((?:[\s,]{1,3}(?:in|into|to|for|as|with|using|a|an|the|simpler|simple|plain|shorter|short|easier|easy|clearer|clear|fewer|more|less|words?|terms|english|khmer|language|one|two|three|four|five|six|seven|eight|nine|ten|\d{1,2}|bullets?|points?|sentences?|lines?|paragraphs?|table|list|numbered|bulleted|format|kids?|children|child|beginners?|students?|please|pls|me|briefly|again|version|style|way|concise|formal|casual|detailed|technical)){0,8})\W{0,3}$'
+      - '^\W{0,3}(please[\s,]{1,3})?((can|could|would|will) you[\s,]{1,3})?(make|keep)[\s,]{1,3}(it|this|that|them|the answer|your answer)[\s,]{1,3}(a (bit|little|lot)[\s,]{1,3})?(much[\s,]{1,3})?(shorter|simpler|longer|clearer|easier|briefer|more (simple|concise|formal|casual|detailed|clear)|less (technical|formal|detailed)|a table|a list|a (bulleted|numbered) list|bullet points)((?:[\s,]{1,3}(?:in|into|to|for|as|with|using|a|an|the|simpler|simple|plain|shorter|short|easier|easy|clearer|clear|fewer|more|less|words?|terms|english|khmer|language|one|two|three|four|five|six|seven|eight|nine|ten|\d{1,2}|bullets?|points?|sentences?|lines?|paragraphs?|table|list|numbered|bulleted|format|kids?|children|child|beginners?|students?|please|pls|me|briefly|again|version|style|way|concise|formal|casual|detailed|technical)){0,8})\W{0,3}$'
+      - '^\W{0,3}(please[\s,]{1,3})?((can|could|would|will) you[\s,]{1,3})?(put|turn|convert|format|organi[sz]e|break|split|write|list|show)[\s,]{1,3}(it|this|that|them|the answer|your answer)[\s,]{1,3}((down|up|out)[\s,]{1,3})?(in|into|as)((?:[\s,]{1,3}(?:in|into|to|for|as|with|using|a|an|the|simpler|simple|plain|shorter|short|easier|easy|clearer|clear|fewer|more|less|words?|terms|english|khmer|language|one|two|three|four|five|six|seven|eight|nine|ten|\d{1,2}|bullets?|points?|sentences?|lines?|paragraphs?|table|list|numbered|bulleted|format|kids?|children|child|beginners?|students?|please|pls|me|briefly|again|version|style|way|concise|formal|casual|detailed|technical)){0,8})\W{0,3}$'
+      - '^\W{0,3}(please[\s,]{1,3})?(now[\s,]{1,3})?((as|in|into)[\s,]{1,3})?(an?[\s,]{1,3})?(shorter|simpler|briefer|table|list|bullet(ed)?([\s,]{1,3}(list|points))?|bullets|numbered list|one (sentence|paragraph|line)|(\d{1,2}|two|three|four|five|six|seven|eight|nine|ten)[\s,]{1,3}(sentences|bullets|bullet points|points|lines|words|paragraphs)|fewer words|simple (words|terms|english)|plain (words|english)|eli5|tl;?dr|summary|short version)([\s,]{1,3}(please|pls|instead|version))?\W{0,3}$'
+      - '^\W{0,3}(please[\s,]{1,3})?((can|could|would|will) you[\s,]{1,3})?((answer|reply|respond|say|write|tell me|explain|translate|give)([\s,]{1,3}(it|that|this|me|the answer|your answer))?[\s,]{1,3})?(in|into|to)[\s,]{1,3}(khmer|english)([\s,]{1,3}(language|please|pls))?\W{0,3}$'
+      - '^\W{0,3}(khmer|english)([\s,]{1,3}(please|pls))?\W{0,3}$'
+      - '^\W{0,3}(សូម\s{0,3})?(បកប្រែ|ប្រែ|ឆ្លើយ|សរសេរ|ពន្យល់|និយាយ)?\s{0,3}(ជា|ទៅជា)\s{0,3}(ភាសា)?(ខ្មែរ|អង់គ្លេស)\W{0,3}$'
+  # The search decision's signals (matched case-insensitively on the message and its English pivot). Measured against
+  # ai-service/calibration/everyday.json by tests/test_search_decision.py, per lens: small talk, writing help, calculations
+  # and pointing-back follow-ups skip ≥ 90 %; school facts and current or local questions search ≥ 90 %.
+  search:
+    # Spans removed before the signals are checked: a time word about the user's own day, not about the world.
+    ignore:
+      - '\b(exams?|tests?|quiz|class(es)?|school|homework|assignments?|essays?|interview|presentation|due|work)\s{1,3}(is\s{1,3}|are\s{1,3})?(tmr|tmrw|tomorrow|today|tonight|tngai\s?sa-?ek)\b'
+      - '\b(late|absent|sick|leave|off)\b.{0,40}\b(today|tomorrow|tmr|tmrw)\b'
+      - '\b(sleep|go|leave|bed|off|bye)\s{1,3}now\b'
+      - '^\W{0,3}(ok\s{1,3}|so\s{1,3})?now\b'
+      - 'ប្រឡង.{0,8}ថ្ងៃស្អែក'
+      - '\b(due|deadline( is)?)\s{1,3}(this|next) (week|weekend|month)\b'
+      - '\b(i|we) (have|got|had)\b.{0,40}\b(this|next|last) (week|weekend|month)\b'
+      - '\b(you|u) (gave|give|said|told)\b.{0,20}\b(last|this) (week|month)\b'
+    # Outside, fresh or local facts: the message is searched when one of these matches (and nothing above skipped it).
+    signals:
+      # time: about now, recent or coming days
+      - '\b(now|rn|right now|currently|nowadays|these days|at the moment|today|tonight|tonite|tomorrow|tmr|tmrw|yesterday|last (night|nite|week|weekend|month|year)|this (week|weekend|month|year)|next (week|weekend|month|year)|upcoming|so far)\b'
+      - '\b(latest|newest|most recent|recently|breaking|trending|viral)\b'
+      - '\bstill (true|correct|valid|the case|accurate|open|available)\b'
+      - '\b(that''?s|thats|that is|it''?s|its|is (it|this|that)) (old|outdated|out of date|real|true|a rumou?r|fake)\b'
+      # money and markets
+      - '\b(price|prices|cost of|how much (is|are|does|do|for)|exchange rate|rate (now|today)|to (usd|riel|baht|dollars?)|fees?|tuition|salary|cheaper|cheapest|budget)\b'
+      - '\b(riel|baht|usd|bitcoin|crypto|gold) (price|rate)\b|\b\d+\s{0,2}(dollars?|usd|\$)\s{1,3}(how many|to|in) (riel|baht)\b|\bhow many riel\b'
+      # news, weather, sport, events
+      - '\b(news|headlines?|weather|forecast|election|elections|score|scores|fixture|fixtures|standings|concerts?|festivals?)\b'
+      # people in office, statistics
+      - '\bwho(''s| is| are|s)? (the )?(current |new )?(king|queen|prime minister|president|ceo|minister|governor|mayor|leader|richest|owner|coach)\b'
+      - '\b(population|gdp|inflation|unemployment|minimum wage)\b'
+      # schedules, applications and local services
+      - '\b(exam|test|ielts|toefl|bac ?ii|bacii|entrance exam)s? (dates?|schedule|results?|fees?|registration)\b|\b(when is|date of) (the )?(bac ?ii|bacii|ielts|toefl|entrance exam)\b'
+      - '\b(deadline|deadlines|admission|admissions|registration|enrol+ment|scholarships?)\b'
+      - '\b(open|opens|opening|close|closes|closing) (hours?|times?|today|on (sunday|saturday|weekends?|holidays?)|what time)\b|\bwhat time (does|do|is|are)\b.{0,30}\b(open|close)\b'
+      - '\b(passport|visa|national id|id card|driving licen[cs]e|birth certificate|work permit)\b'
+      # products and providers that change
+      - '\b(iphone|samsung|galaxy|pixel|xiaomi|oppo|vivo|macbook|ipad|playstation|ps5|cellcard|metfone|smart axiata)\b'
+      # romanised Khmer
+      - '\btngai\s?(nis|nih|ni|ne)\b|\btlai\b'
+      # Khmer: today, tomorrow, yesterday, tonight, this/next week/month/year, current, now, recent, latest,
+      # price/cost, weather, news, when (which day / what time), scholarship, apply, exam date/result, passport, ID card,
+      # open on a day
+      - 'ថ្ងៃនេះ|ថ្ងៃស្អែក|ម្សិលមិញ|យប់នេះ|សប្តាហ៍នេះ|ខែនេះ|ឆ្នាំនេះ|ឆ្នាំក្រោយ|សប្តាហ៍ក្រោយ|ខែក្រោយ|បច្ចុប្បន្ន|ថ្មីៗ|ចុងក្រោយ'
+      - 'តម្លៃ|ថ្លៃ|អាកាសធាតុ|ព័ត៌មាន|ថ្ងៃណា|ម៉ោងប៉ុន្មាន.{0,10}(បើក|បិទ)|អាហារូបករណ៍|ដាក់ពាក្យ|លិខិតឆ្លងដែន|អត្តសញ្ញាណប័ណ្ណ|បើក.{0,12}ថ្ងៃ'
+      # places near the user, conversions between currencies, whether a product is free
+      - '\b(nearest|near me|nearby|closest)\b|ស្មើ\s{0,2}ប៉ុន្មាន\s{0,2}(រៀល|ដុល្លារ|បាត)|\bis \w+ (still )?free\b'
+    # Knowledge questions: a factual question about something in the world (a named person, place, organisation,
+    # event, work, product or species; history, geography, science, health, law). Searched like a signal, so the
+    # answer rests on sources rather than on the model's memory. Checked last, after everything that skips.
+    knowledge:
+      # question words (not about the user or the assistant: those are in `never` or the CONVERSATION/GREETING intents)
+      - '\b(what|wat|wht|whats|what''s|wats|who|whos|who''s|whom|whose|when|wen|where|wher|which|why)\b'
+      - '\bhow (many|much|tall|old|far|long|big|large|deep|high|fast|hot|cold|heavy|often)\b'
+      - '\bhow (does|did|do|is|are|was|were|can|could)\b(?!\s{1,3}(i|we|you|u|my)\b)'
+      # explain, describe, compare, define, tell me about
+      - '\b(explain|explane|expain|describe|compare|define|definition|meaning of|difference between|diff(e|er)rence|tell me about|teach me about|history of|facts? about|info(rmation)? (about|on))\b'
+      - '\b(list|name) (\d{1,2}|the|some|all|three|four|five|six|seven|eight|ten)\b'
+      - '\btrue or false\b|\b(fact|myth) or (myth|fact)\b'
+      - '^\W{0,3}(is|are|was|were|does|did|do|can) (a|an|the) \w+'
+      - '\b(capital|largest|biggest|smallest|longest|tallest|highest|deepest|oldest|formula|speed|boiling point|freezing point|population) (of|in|for)\b|\b(capital|formula) (city )?\b'
+      - '\b(laws?|theory|theorem|principle|causes?|effects?|functions?|structure|parts|types|kinds|stages|layers|states) of\b|\bnewton''?s\b'
+      # romanised Khmer: explain, what, who, when, where, why, how many
+      - '\b(pnyol|panyol|ponyol|jea avey|chea avey|avey ke|ke jea|nak na|pel na|pel nea|nov na|het avey|het ey|ponman|bonman)\b'
+      # Khmer: what is, who, when, where, why, how, how many, which, explain, compare, list, true or false, history,
+      # century
+      - 'ជាអ្វី|អ្វីជា|ជានរណា|នរណា|ពេលណា|នៅឯណា|នៅណា|ហេតុអ្វី|ហេតុអី|យ៉ាងដូចម្តេច|យ៉ាងម៉េច|ប៉ុន្មាន|ណាខ្លះ|ឈ្មោះអ្វី'
+      - 'ពន្យល់|ប្រៀបធៀប|រៀបរាប់|រាយឈ្មោះ|ខុសឬត្រូវ|ពិតអត់|ពិតទេ|ប្រវត្តិ|សតវត្ស'
+    # A second question that overrides the calculator ("what is 15 × 4 and who wrote Hamlet?"): a who / when / where /
+    # which question, or one naming a specific person, place or work (a capitalised word inside the sentence).
+    # "solve 2x+3=7 and explain each step" or "… show your working" stays a calculation.
+    secondQuestionKnowledge:
+      - '\b(who|whom|whose|when|where|which)\b|នរណា|ពេលណា|នៅណា|ណាខ្លះ'
+      - '(?-i:(?<![.?!] )(?<=\s)[A-Z][a-z]{2,})'
+    # A bare proper name as the whole message ("Messi", "Angkor Wat", "Pol Pot") is a lookup.
+    nameOnly:
+      - '(?-i:^\W{0,3}[A-Z][\w’''.-]{2,}(\s{1,2}[A-Z][\w’''.-]{1,}){0,2}\W{0,3}$)'
+      - '^\W{0,3}(messi|ronaldo|einstein|newton|angkor|jayavarman|sihanouk)\W{0,3}$'
+    # "Tell me more" about a question that was itself searched: the topic is searched again for new information
+    # (other follow-ups — "explain again", "in khmer", "make it shorter" — are answered from the last answer).
+    moreAboutTopic:
+      - '^\W*(please\W+)?(can you\W+|could you\W+)?(tell|give|show)( me)?( it| this| that)? (more|much more|a bit more|some more)( details?| detail| info(rmation)?| about (it|this|that))?\W*$'
+      - '^\W*(more( details?| info(rmation)?)?|elaborate|what else|anything else|in (more )?detail|details?)\W*$'
+      - '^\W*(you(''re| are)?|u|that''s|this is|it''s) (not|didn''t|did not|don''t|do not) (telling|tell|answer(ing)?|helpful)\b.*$'
+      - '^\W*(ប្រាប់|ពន្យល់)?(បន្ថែម|លម្អិត)\W*$'
+    # With an earlier answer, a message that only asks about that answer again ("explain again simpler", "what do u
+    # mean by that", "in khmer") is not a knowledge question; a fresh signal still searches.
+    knowledgeNotAfterAnswer:
+      - '\b(again|once more|i don''?t get|i dont get|i didn''?t get|don''?t understand|dont understand|didn''?t understand|not what i asked|what do (you|u) mean|mean by (that|this|it)|step by step|mdong tiet|ot yol)\b'
+      - '\b(in|jea|chea|to) (khmer|english)\b'
+      - 'ម្តងទៀត|អត់យល់|មិនយល់|អាហ្នឹង|ជាជំហាន'
+      - '\b(make|put|turn|write|give)( me)? (a |it |this |that )?(in(to)? )?(a )?(table|list|chart|summary|bullet points)\b|\b(say|explain) it (like|as if)\b|\blike (i''?m|im|i am) \d+\b|\beli5\b'
+      - '\b(the )?(first|second|third|fourth|last|next|other|previous) (one|point|step|part)\b|\b(this|that) (really )?help'
+      - '^\W{0,3}(why|how|what|y|ហេតុអ្វី|ហេតុអី|យ៉ាងម៉េច)\W{0,3}$|\bwhy (is|was) (it|that|this|mine) (wrong|right|correct|not)\b'
+    # An explicit search request or a link: searched even when the message points back at the last answer.
+    request:
+      - '\b(search|google|look up|check) (it |this |that )?(on |in )?(the )?(web|internet|online|google)\b|\b(search for|google|look up)\b'
+      - 'https?://\S+|\bwww\.\S+'
+      # "didn't you do the web search?", "why didn't you search": the user expected a search (searches the earlier
+      # question again when the message names nothing else)
+      - '\b(did ?n''?t|did not|why (did ?n''?t|not)|can''?t|could ?n''?t|why (can''?t|could ?n''?t)) (you|u) (do |use |check |run |try )?(the |a |an )?(web ?search|search|google|internet|web)\b|\b(do|use|run|try) (the |a )?web ?search\b'
+    # Never searched, whatever else the message says: text the user supplied to work on, writing tasks, predictions,
+    # questions about the assistant, age from a birth year, and "don't search".
+    never:
+      - '^\W{0,3}(please\s{1,3}|pls\s{1,3})?((can|could) (you|u)\s{1,3}|help me\s{1,3})?(translate|paraphrase|rewrite|reword|summari[sz]e|proofread|fix|correct|check|improve|shorten)\b[^\n:"“]{0,60}(:(?!//)|["“\n])'
+      - '\bhow (to|do i|do you|can i) say\b'
+      - '\b(fix|correct|check|improve|rewrite|paraphrase|translate|proofread|shorten) (this|my|the) (msg|message|text|email|sentence|sentences|paragraph|essay|grammar|spelling|letter|caption)\b'
+      - '^\W{0,3}(please\s{1,3}|pls\s{1,3})?((can|could) (you|u)\s{1,3}|help me\s{1,3})?(write|draft|compose)\b.{0,25}\b(email|e-mail|letter|message|paragraph|speech|poem|story|caption|cv|resume|cover letter|reply|note|introduction)\b'
+      - '\b(write|writing|draft|wan write|want to write)\b.{0,25}\b(essay|paragraph|speech|poem|story|letter|email|e-mail|caption|cv|resume|report)\b'
+      - '\bhow many \w{1,10} (are |is )?(in|does) (the )?(word|sentence|name)\b'
+      - '\b(lottery|horoscope|fortune|zodiac)\b|ជោគជតា|ឆ្នោត'
+      - '\b(your|ur) (information|knowledge|data|training|info)\b|\bhow (new|old|recent|up to date) is (your|ur)\b'
+      - '\bhow old (am i|will i be|is my)\b|អាយុប៉ុន្មាន'
+      - '\b(don''?t|do not|dont|no need to|without) (search|searching|google|googling|look(ing)? (it )?up|us(e|ing) the (web|internet))\b'
+      - 'ប្រែជា|បកប្រែ|កែអក្ខរាវិរុទ្ធ|សង្ខេបអត្ថបទ|សរសេរ.{0,12}(អ៊ីមែល|សំបុត្រ|សុន្ទរកថា|កំណាព្យ|រឿង)'
+      # questions about the assistant or the conversation
+      - '\b(who|what) (are|r) (you|u|ya)\b|\b(what''?s|whats|what is) (your|ur) (name|purpose|job)\b|\b(who|what company|which company) (made|created|built|trained|owns|developed) (you|u)\b'
+      - '^\W{0,3}((hi|hello|hey|yo|bro|bong|ok|okay|so|and)[\s,!.]{1,3}){0,3}how (are|r) (you|u|ya)\b|\bhow old (are|r) (you|u)\b|\bwhat can (you|u) do\b|\bwhat (do|can) (you|u) (know|help)\b'
+      - '\bwhere (are|r) (you|u)\b|\blumen\b|\bis (this|the) (chat|app|conversation) (private|safe|free|saved|secret)\b'
+      - '\bwhat(''?s| is| was)? my (name|grade|age|class|phone|number|password|question)\b|\bwhat grade am i\b'
+      - '\b(are|r) (you|u) (a |an )?(human|real|robot|bot|ai|chatgpt|gpt|gemini|alive|a person|free|ok|okay|there|single|smart|happy)\b'
+      - '\b(can|do|could) (you|u) (speak|understand|talk|read|see|hear|remember|feel|learn|think|dream|love)\b|\bdo (you|u) (like|love|hate|have)\b'
+      - '\b(what|which) (did|do) (i|we) (just )?(ask|say|talk|discuss)|\bwhat was (my|the) (first|last|previous) (question|message)\b'
+      - 'អ្នក(ជា|ឈ្មោះ)\s{0,2}(នរណា|អ្វី|អី)|អ្នកអាច.{0,10}(អ្វី|អី)|សុខសប្បាយ|នរណា(បង្កើត|ធ្វើ)អ្នក'
+      # opinions and personal advice with no factual core
+      - '^\W{0,3}(so\s{1,3}|but\s{1,3}|ok\s{1,3})?(should|shall|do|can|could) i\b'
+      - '\bi (feel|felt|am feeling|''?m feeling|m feeling)\b|\bi(''?m| am| m) (so |very |really )?(sad|stressed|bored|tired|lonely|nervous|scared|anxious|depressed|worried|confused about my|lazy)\b'
+      - '\bhow (do|can|should|could) i (study|focus|stop|deal|get|improve|make|stay|sleep|manage|prepare|concentrate|motivate|remember|memori[sz]e|be|become|learn|start|tell|ask|talk|handle|overcome|calm)\b'
+      - '\b(study|learning|exam|productivity|life) (tips|hacks|advice)\b|\bgive me (some )?(advice|tips|motivation|encouragement)\b|\bwhat should i\b'
+      - '\bwhat (do|should|can) i do\b|\bis (that|this|it) normal\b'
+      # word and grammar questions (answered from the language, not the web) and pasted code or error messages
+      - '\b(past|present|future) (tense|participle)\b|\b(plural|synonyms?|antonyms?|opposite) of\b|\bwhat does ["“'']?[\w ]{1,25}["”'']? mean\b|\b(affect|effect) (and|vs\.?|or) (affect|effect)\b|មានន័យថា'
+      - 'console\.log|\bprint\(|\bdef \w+\(|\bfunction \w*\(|=>|Exception in thread|Traceback \(most recent|\bfor \w+ in range\('
+      - 'ខ្ញុំគួរ|ខ្ញុំមានអារម្មណ៍|ធ្វើម៉េចទើប.{0,20}(ខ្ញុំ|បាន)'
+    # A calculation on numbers the user gave ("a shirt costs 12$ with 25% off, I buy 2") is answered by the calculator
+    # and the model, not searched: a percent of a number or an operator between numbers, two numbers with a
+    # calculation word, or three numbers or more.
+    calculation:
+      - '[0-9០-៩][0-9០-៩.,]*\s{0,2}(%|percent|ភាគរយ)\D{0,25}[0-9០-៩]'
+      - '[0-9០-៩][$៛€%]?\s{0,2}[-+*/x×÷^=]\s{0,2}[$៛€]?[0-9០-៩(]'
+      - '[0-9០-៩]\s{0,2}(km|m|cm|mm|kg|g|lbs?|miles?|ft|feet|inch(es)?|°?[cf]|celsius|fahrenheit|lit(er|re)s?|l)\b.{0,20}\b(to|in|how many|into)\b'
+      - '\b(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|twenty|thirty|forty|fifty|hundred|thousand)\b.{0,25}\b(divided by|multiplied by|plus|minus|times)\b.{0,15}\b(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|sixteen|twenty|thirty|forty|fifty|hundred|thousand)\b'
+    calculationWords: [each, total, left, change, discount, average, increase, decrease, divide, divided, multiply, times, plus, minus, split, share, sum, percent, percentage, ចែក, គុណ, បូក, ដក, មធ្យមភាគ, សរុប, ស្មើ]
+    calculationMinNumbers: 3     # this many numbers in the message also count as a calculation
+
+# "Are you sure?" (CHALLENGE): code compares the earlier answer's claim with the sources (or the tool result) and
+# tells the model the verdict; the answer must open with the verdict's words (finalize checks it, asks once more,
+# then writes a fixed answer). A CONFIRMED claim keeps its values: "are you sure?" never talks a right answer out.
+verify:
+  claimSentences: 2              # the claim = the first sentences of the earlier answer …
+  claimMaxChars: 300             # … at most this long
+  # Sentences about the sources ("This is supported by multiple sources [1]") are not part of the claim.
+  claimSkipPatterns: ['\b(sources?|references?|according to|citations?)\b']
+  # Names are compared for questions asking for a person, a place or a name: capitalised words in the claim that are
+  # not in the question and not common words ("Canberra", "Suryavarman II").
+  namePatterns: ['^\W*(who|whom|whose|which|where)\b', '\b(capital|name|named|called|founder|inventor|author|president|king|queen|leader|prime minister)\b']
+  minSharedWords: 2              # an evidence sentence is about the claim when it shares this many content words
+  checkResult:
+    CONFIRMED: "CHECK RESULT: the sources agree with the earlier answer ({values}) {cites}. Keep these values."
+    CONTRADICTED: "CHECK RESULT: the sources give {found} {cites}, not {claimed} as in the earlier answer."
+    UNCHECKED: "CHECK RESULT: the app could not check the earlier answer's details. Compare it with the REFERENCE DATA yourself."
+  openers:                       # the answer must start with one of these (case-insensitive, after any ** or #)
+    CONFIRMED: ["Yes", "My earlier answer was right"]
+    CONTRADICTED: ["I was wrong", "No"]
+    UNCHECKED: ["Yes", "I was wrong", "No", "I couldn't confirm", "I could not confirm", "I'm not sure", "I am not sure"]
+  fixed:                         # written by code when the model still does not follow the verdict
+    CONFIRMED: "Yes, my earlier answer was right: {claim}"
+    CONTRADICTED: "I was wrong: the sources give {found} {cites}, not {claimed}."
+  repairMessage: "Your answer must start with \"{opener}\" because {why}. Write the answer again, starting with \"{opener}\"."
+  repairWhy:
+    CONFIRMED: "the sources confirm your earlier answer; keep its values ({values})"
+    CONTRADICTED: "the sources give {found}, not {claimed}"
 
 chunking:
   targetTokens: 400
@@ -202,6 +576,160 @@ generation:
   evalSeed: 42
   jsonMaxAttempts: 3               # total attempts for invalid OR empty output (TITLE and EVAL_CASE never retry)
   serverParallelTurns: 2
+
+# One house format for every text answer, whichever model wrote it (HARNESS.md §9.3). Applied at finalize to MESSAGE
+# and LEARN_STEP answers, never inside code. The app shows Markdown but cannot draw LaTeX.
+style:
+  enabled: true
+  # WEB and RAG answers: prompt labels the model copied ("According to **Source 1** [1]", "REFERENCE DATA") are
+  # rewritten next to a citation; the [n] citation and code are never changed (app/harness/source_labels.py).
+  sourceLabel: '(?:\*\*|__)?(?:SOURCE|Source|source)\s{1,3}\d{1,2}(?:\*\*|__)?'
+  promptWords: { "the REFERENCE DATA": "the sources", "REFERENCE DATA": "the sources" }
+  # Source talk in prose: the [n] citation is enough ("According to the source [1], spring …" → "Spring … [1]";
+  # "the source states that X" → "X"). Only these safe forms (an introducer that ends with a comma or "that") are
+  # removed; a citation in the removed words moves to the end of the sentence. Applied with sourceLabel (F3c).
+  sourceNarration:
+    - '\b(according to|as (stated|mentioned|noted|explained|described|reported) (in|by)|based on) (the|these|this|that|one|another|both|several|most|some|all|my|our)( two| three| available)?( web)? (sources?|search results?|results?|articles?|pages?|websites?|web pages?|references?|reference data|data|information)( provided| given| found| above)?(\s{0,2}\[\d+(\s{0,2},\s{0,2}\d+)*\])?\s{0,2},\s{0,2}'
+    - '\b(the|this|that|one|another|both|several)( web)? (sources?|search results?|articles?|pages?|websites?|web pages?|references?)(\s{0,2}\[\d+(\s{0,2},\s{0,2}\d+)*\])?( also| further| clearly)? (states?|says?|notes?|mentions?|reports?|explains?|indicates?|suggests?|confirms?|shows?|highlights?|points out|tells us) that\s{1,2}'
+    # "The sources agree that X" / "These sources all confirm that X" → "X" (the fact stays, with its citations)
+    - '\b(the|these|all( of)?( the| these)?|both|several|most|multiple)( two| three| four| five| six| seven| eight)?( web)? (sources|search results|results|references|articles|websites|snippets)(\s{0,2}\[\d+(\s{0,2},\s{0,2}\d+)*\])?( all| both| also)? (agree|confirm|show|state|say|indicate|note|mention|report|verify)s? that\s{1,2}'
+    # "This information is supported by multiple sources, including [1], which states that X" → "X [1]"
+    - '\b(this|that|the) (information|answer|fact|claim) is (also )?(consistently |widely )?(supported|consistent|confirmed|corroborated|mentioned|backed up|backed|verified|found|reported)( by| across| in)? [^.!?\n]{0,160}?\b(sources?|results?|references?|snippets?|websites?)\b[^.!?\n]{0,120}?,\s{0,2}(which|that) (states?|says?|confirms?|shows?|notes?|mentions?|reports?|explains?) that\s{1,2}'
+  # A whole sentence that only talks about the sources ("This information is consistent across multiple sources,
+  # including [1].") is removed when every word it has besides sourceTalkWords (and the sources' own site names) is
+  # already in the rest of the answer: it adds no fact. Its citations belong to no fact and go with it.
+  sourceTalkSentences:
+    - '\b(this|that|the|all( of)?( this| the| these)?) (information|answer|facts?|data|claims?|details?)( is| are| was| were) (also )?(consistently |widely |well |clearly )?(supported|consistent|confirmed|corroborated|mentioned|backed up|backed|verified|repeated|found|reported|cited|stated)\b'
+    - '\b(sources?|search results?|results|snippets?|references?|reference data|websites?|articles?)( \w+){0,4}( all| also| both)? (agree|confirm|support|corroborate|verify|back up|say the same)\b'
+    - '\b(across|in|by|from) (multiple|several|many|all|different|various|both|these|all the|all of the)( different| reliable| web)? (sources|search results|results|references|websites|articles|snippets)\b'
+  sourceTalkWords: [information, answer, fact, facts, data, claim, claims, details, supported, consistent, consistently,
+    confirmed, confirm, confirms, corroborated, corroborate, mentioned, backed, verified, verify, repeated, found,
+    reported, cited, stated, widely, clearly, source, sources, search, results, result, snippet, snippets, reference,
+    references, website, websites, article, articles, multiple, several, many, different, various, reliable, including,
+    include, includes, agree, agrees, agreed, support, supports, note, notes, also, all, both, these, those, across,
+    web, according, based]
+  # "- Source 3: fact" (a bullet that starts with a prompt label) → "- fact [3]"
+  sourceLabelLead: '^(\s*(?:[-*+•]|\d{1,3}[.)])\s+)(?:\*\*|__)?(?:the\s+)?(?:SOURCE|Source|source)\s{1,3}(\d{1,2})(?:\*\*|__)?\s{0,2}(?:\*\*|__)?:(?:\*\*|__)?\s*'
+  # A reference list at the end of the answer ("[1] Canberra - Wikipedia", "Sources:") is removed; the source chips
+  # already show them. Only the trailing lines are checked; the list header may be "Sources:", "**References**" …
+  referenceListHeader: '^\s{0,3}(?:#{1,6}\s+)?(?:\*\*|__)?(?:sources?|references?|citations?|bibliography|further reading)( used)?(?:\*\*|__)?\s{0,2}:?\s{0,2}(?:\*\*|__)?\s*$'
+  topHeading: 2                    # the largest heading of an answer is written "##", the next "###"
+  maxHeadingDepth: 2
+  boldLineToHeadingMaxChars: 70    # a short line that is only **bold** (no colon at the end) is a heading
+  dropTitle: true                  # a title line above the answer is removed: the answer starts with the answer
+  dropRules: true                  # "---" separator lines are removed
+  hardBreaks: true                 # separate lines stay separate lines (Markdown would join them into one)
+  latexToText: true                # $x^2$, \frac{a}{b}, \sqrt{x} → x², a/b, √x
+  superscripts: true               # x^2 → x²
+  chemicalFormulas: [CO2, H2O, O2, H2, N2, O3, CH4, NH3, H2O2, H2SO4, HNO3, HCl, NaCl, NaOH, CaCO3, C6H12O6, NO2, SO2, Fe2O3, NaHCO3, C2H5OH]
+  # A chat-template token in an answer means the model ran past its turn: the answer is cut there.
+  leakTokens: ["<|im_start|>", "<|im_end|>", "<|endoftext|>", "<|end_of_text|>", "<|begin_of_text|>", "<|eot_id|>", "<|start_header_id|>", "<|end_header_id|>", "<start_of_turn>", "<end_of_turn>", "<|end|>", "<|assistant|>", "<|user|>", "<|system|>", "</s>", "[INST]", "[/INST]", "<｜end▁of▁sentence｜>"]
+  # Filler before the answer, matched at the very start and removed.
+  openers:
+    - '(sure( thing)?|certainly|of course|absolutely|definitely|okay|ok|alright|no problem)\s{0,2}[!.,:]{1,3}\s{1,3}'
+    - '(that''s |what )?(a |an )?(great|good|excellent|interesting|fantastic|wonderful|nice) question\s{0,2}[!.,:]{1,3}\s{1,3}'
+    - 'i(''d| would) (be )?(happy|glad|love) to (help|explain|assist)( you)?( with (that|this))?\s{0,2}[!.,:]{1,3}\s{1,3}'
+    - 'as an ai( language model| assistant)?,\s{1,3}'
+    - '\*{0,2}(answer|response|reply|assistant|lumen)\*{0,2}\s{0,2}:\*{0,2}\s{1,3}'
+  # Sign-off sentences, matched against the last sentence of the answer and removed. Keep these narrow: only offers
+  # of more help from the assistant itself. A question that asks the user something real ("Which chapter do you
+  # mean?") and advice to turn to someone else ("If you feel unwell, ask a doctor", "reach out to a trusted adult")
+  # must never match.
+  closers:
+    - '(i )?hope (this|that|it) (helps|clarifies|makes sense|answers|was helpful)\b.{0,80}$'
+    - '(please )?(don[''’]t hesitate to|feel free to) (ask|reach out)( me)?( (if|any|more|further|other|another|for more|for further|away|again|anytime|a follow)\b.{0,100})?[.!]?$'
+    - '(please )?let me know( if (you|there|that|this|anything)\b.{0,120})?[.!]?$'
+    - 'if you([''’]d| would| have| need| want)\b.{0,100}\b(feel free to ask|let me know|just ask|ask me|ask away|don[''’]t hesitate to ask)\b.{0,40}$'
+    - '(is there|do you have) (anything else|any other|any more)\b.{0,80}\?$'
+    - 'happy (studying|learning|coding|reading)\s{0,2}!?$'
+
+# The format the user asked for (HARNESS.md §9.4). `detect` patterns are searched in the question (in English);
+# (?P<n>…) captures a count. The matching hint is added to the end of the user message, the answer is made to
+# comply at finalize, and a missing table or list is asked for once more (retryOnce).
+# Broad questions in CHAT and WEB ("what is spring", "explain photosynthesis", "how does a vaccine work", "compare X
+# and Y"): one or two sentences that answer, then the body organised for scanning (## headings for distinct parts,
+# bullets with a bold key term), an optional one-line takeaway (app/harness/answer_shape.py, HARNESS.md §9.5). Not
+# for a narrow question (a single fact, a current value, a word question), small talk, a calculation, a format the
+# user asked for, or answer length SHORT. The hint goes after the user's text (like answerFormat); the system prompt
+# is unchanged. Finalize asks once more when a long answer has no list and no heading.
+answerShape:
+  enabled: true
+  retryOnce: true
+  restructureMinWords: 120       # a shorter answer may stay as paragraphs
+  hint: "(Answer shape: one or two sentences that answer directly; then short ## headings that name each part (like 'How it works' or 'Why it matters'; never the question again) and - bullet points for facts, steps, causes or examples that add to the opening sentences and never repeat them, a **bold** key term at the start of a bullet where it helps; you may end with one short summary sentence, without a label; about 150-300 words.)"
+  hintNoLength: "(Answer shape: one or two sentences that answer directly; then short ## headings that name each part (like 'How it works' or 'Why it matters'; never the question again) and - bullet points for facts, steps, causes or examples that add to the opening sentences and never repeat them, a **bold** key term at the start of a bullet where it helps; you may end with one short summary sentence, without a label.)"
+  repairMessage: "Rewrite the whole answer in this shape: one or two sentences that answer the question directly; then short ## headings that name each part where the topic has distinct parts (never the question again) and - bullet points for the facts that do not repeat the opening sentences, each starting with a **bold** key term where it helps; you may end with one short summary sentence, without a label. Keep every fact and every [n] citation. No opener, no sign-off."
+  skipIntents: [GREETING, CONVERSATION, CHALLENGE, IMAGE_REQUEST, LEARNING_REQUEST]
+  # A label the model wrote before its summary line ("One-line takeaway: …", "**Key takeaway:** …") is removed.
+  dropLabels:
+    - '^[ \t]{0,3}(\*\*|__)?((one[- ]line|short|final|key|quick) )?(takeaway|summary)s?[ \t]{0,2}:?(\*\*|__)?[ \t]{0,2}:[ \t]{0,2}(\*\*|__)?[ \t]{0,2}'
+  # Matched on the question (case-insensitive), at the start or after , ; : . ! ? ("i have an exam, what is mitosis").
+  broad:
+    - '(^|[,;:.!?]\s)\W{0,3}(so |ok |okay |hey |please |pls )?(what|who)(''s| is| are| was| were) (an? |the )?[^\d?,.;:!]{2,40}\??\s{0,3}$'
+    - '\b(tell|teach) me (about|something about|everything about|more about)\b'
+    - '(^|[,;:.!?]\s)\W{0,3}(please |pls |can you |could you |would you )?(explain|describe|summari[sz]e)\b'
+    - '\b(give me |an )?(an? )?(overview|introduction|summary) (of|to|about)\b'
+    - '\bhow (does|do|did) [^?]{2,60} work\b'
+    - '\b(compare|comparison of|difference between|differences between|similarities between|pros and cons of|advantages and disadvantages of)\b'
+    - '(^|[,;:.!?]\s)\W{0,3}what (is|are|was|were) the (history|causes?|effects?|importance|benefits?|role|purpose|significance|impact) of\b'
+  # A narrow question: one fact, a current value, a word question. Wins over `broad`.
+  narrow:
+    - '\b(what|who|which|when|where)(''s| is| are| was| were) (the )?(capital|population|currency|president|prime minister|pm|king|queen|ceo|founder|leader|mayor|governor|tallest|largest|biggest|smallest|longest|highest|lowest|oldest|youngest|richest|fastest|best|first|last|name|date|time|day|year|weather|price|cost|age|height|weight|length|area|size|distance|speed|temperature|score|result|winner|answer|formula|symbol|abbreviation|unit|number|plural|opposite|synonym|antonym|meaning|definition|spelling|official language|national)\b'
+    - '\bwhat (does|do|did) [^?]{1,40} (mean|stand for)\b'
+    - '\b(how (do|to) (you )?(spell|pronounce|say)|in one word|one-word)\b'
+    - '\b(today|tonight|right now|currently|at the moment|this (week|month)|latest|live)\b'
+    - '\b(how (many|much|old|long|tall|far|big|fast|often))\b'
+    - '\d\s{0,2}[-+*/x×÷^%]\s{0,2}\d'
+answerFormat:
+  enabled: true
+  retryOnce: true
+  hintTemplate: "(Required format: {parts}.)"
+  hints:
+    yesNo: "only the word Yes or No"
+    oneSentence: "exactly one sentence"
+    sentences: "at most {n} sentences"
+    maxWords: "fewer than {n} words in total"
+    bullets: "a list of exactly {n} bullet points"
+    bulletsPlain: "a bullet list"
+    numbered: "a numbered list"
+    table: "a Markdown table"
+    items: "a list of exactly {n} items"
+    onlyList: "only the list, no other text"
+  detect:
+    yesNo:
+      - '\b(reply|answer|respond|say)( with)? (only|just)( with)?( a)? ["''“]?yes["''”]? or ["''“]?no["''”]?'
+      - '\b(only|just) (say |answer |reply )?["''“]?yes["''”]? or ["''“]?no["''”]?'
+      - '\byes or no only\b'
+      - '\bone word\s{0,2}[:,]?\s{0,2}yes or no\b'
+    oneSentence:
+      - '\b(in|using|with|as) (just |only |exactly )?(one|a single|1|a) (short |brief |simple |clear )?sentence\b'
+      - '\bone[- ]sentence\b'
+    sentences:
+      - '\b(in|using|with) (just |only |exactly |at most |no more than |up to )?(?P<n>two|three|four|five|[2-5]) (short |brief |simple )?sentences\b'
+    maxWords:
+      - '\b(under|less than|fewer than|at most|no more than|not more than|up to|within|maximum( of)?|max( of)?) (?P<n>\d{1,4}) words\b'
+      - '\b(?P<n>\d{1,4}) words or (less|fewer)\b'
+      - '\b(?P<n>\d{1,4})[- ]word (limit|max|maximum|answer|summary|explanation|description|definition)\b'
+      - '\bin (exactly |just |only )?(?P<n>\d{1,4}) words\b'
+    bullets:
+      - '\b((?P<exact>exactly|only|just) )?(?P<n>\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten) (short |brief |key |main |simple )?(bullet[- ]?points?|bullets)\b'
+      - '\b(in|as|with|using|into) (short |brief |a few )?(bullet[- ]?points?|bullets|a bulleted list|a bullet list|point form)\b'
+    numbered:
+      - '\b(numbered|ordered) (list|steps)\b'
+      - '\bnumber (them|the (steps|items|list|points))\b'
+    table:
+      - '\b(in|as|into|using|with) (an? |the form of an? )?(simple |small |short |markdown |comparison |side[- ]by[- ]side |\d[- ]column |two[- ]column |three[- ]column )?table\b'
+      - '\b(make|create|draw|build|give me|show me|write|generate) (me )?an? (simple |small |short |markdown |comparison )?table\b'
+      - '\b(table (format|form)|tabular form|tabulate)\b'
+    items:
+      - '\b(list|name|give( me)?|suggest|share|recommend|provide)( me| us)?( the| some)?( top| best| main| key)? (?P<n>\d{1,2}|two|three|four|five|six|seven|eight|nine|ten) (?!words?\b|sentences?\b|minutes?\b|hours?\b|days?\b|weeks?\b|years?\b|percent\b|times\b|paragraphs?\b|pages?\b|lines?\b)[a-z]'
+      - '\bwhat are (the )?(top |main |best |biggest |most common |major |key )?(?P<n>\d{1,2}|two|three|four|five|six|seven|eight|nine|ten) (main |key |big |common |major |important |good |simple |easy )?(reasons|causes|ways|tips|types|kinds|examples|steps|facts|benefits|advantages|disadvantages|differences|things|methods|rules|factors|features|parts|stages|uses)\b'
+      - '\btop (?P<n>\d{1,2}|three|five|ten) [a-z]'
+    onlyList:
+      - '\bno other text\b'
+      - '\bnothing else\b'
+      - '\b(only|just) the (list|names|items)\b'
+      - '\b(no|without( any)?) (explanations?|introduction|intro|preamble|commentary|extra text)\b'
 
 quiz:
   # A question is dropped when its marked answer shares no content word with its own evidence + explanation while

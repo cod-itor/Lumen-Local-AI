@@ -9,8 +9,9 @@ import { cn } from "@/lib/utils";
 import type { AppSection } from "@/types";
 import { useShell } from "./shell-context";
 import { SidebarClosedControls } from "./sidebar";
+import { DUR } from "@/lib/motion";
+import { openSettings } from "@/lib/settings-modal";
 
-const MotionLink = motion.create(Link);
 
 const TABS = [
   { key: "chat", icon: "msg", match: ["chat", "learn"] },
@@ -25,15 +26,19 @@ const TABS = [
 export function TopBar({
   section,
   model,
+  noModel = false,
   tabHomes,
 }: {
   section: AppSection;
   model: string | null;
+  /** No model at all: the picker becomes an "Add a model" link, so the way to Models never disappears. */
+  noModel?: boolean;
   tabHomes: { chat: string; documents: string; image: string };
 }) {
   const { lastPaths } = useShell();
   const msgs = useMessages();
   const m = msgs.app.topBar;
+  const label = model ?? (noModel ? m.addModel : null);
 
   return (
     <header className="relative flex h-14 shrink-0 items-start sm:h-16">
@@ -42,22 +47,23 @@ export function TopBar({
         {/* Fixed-width slot so the picker appearing/disappearing never shifts anything. */}
         <div className="hidden h-[44px] items-center md:flex">
           <AnimatePresence mode="wait" initial={false}>
-            {model && (
-              <MotionLink
-                key={model}
-                href="/settings/models"
+            {label && (
+              <motion.button
+                type="button"
+                key={label}
+                onClick={(e) => openSettings("manage-models", e.currentTarget)}
                 title={m.modelHint}
                 initial={{ opacity: 0, y: -4 }}
                 animate={{ opacity: 1, y: 0 }}
                 exit={{ opacity: 0, y: -4 }}
-                transition={{ duration: 0.16 }}
+                transition={{ duration: DUR.fast }}
                 className="ml-1 flex items-center gap-[5px] rounded-[12px] px-[10px] py-[6px] transition-colors hover:bg-accent"
               >
                 <span className="text-[15px] font-semibold whitespace-nowrap text-foreground">
-                  {model}
+                  {label}
                 </span>
                 <Icon name="chev" size={14} className="text-muted-foreground" />
-              </MotionLink>
+              </motion.button>
             )}
           </AnimatePresence>
         </div>

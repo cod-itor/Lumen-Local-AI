@@ -1,18 +1,22 @@
 "use client";
 
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { Square } from "lucide-react";
 import { Icon } from "@/components/icon";
+import { format } from "@/i18n/messages";
 import { useMessages } from "@/i18n/provider";
-import { useOptionalStatus } from "@/lib/status";
+import { ACCEPT } from "@/lib/documents";
+import { featureState, SETUP_LABELS, useOptionalStatus } from "@/lib/status";
 import { cn } from "@/lib/utils";
 import { useVoice } from "@/lib/voice/use-voice";
+import { DUR, EASE } from "@/lib/motion";
+import { RulesButton } from "@/components/rules/rules-button";
 
-const EASE = [0.22, 1, 0.36, 1] as const;
 
 /**
- * Figma "Composer": glass input with tools row (+, Search chip, mic, send).
+ * Figma "Composer": glass input with tools row (+, rules, mic, send). Web search has no button (owner): chats always
+ * search when the feature is ready; the person turns it off in the Rules panel ("Web search"), applied on the server.
  * Static for now: `onSubmit` receives the text; wire it to the API later.
  *
  * Voice mode (mic button, FRONTEND.md §10): streams the microphone to the voice relay; the "Recording" row shows
@@ -22,51 +26,100 @@ const EASE = [0.22, 1, 0.36, 1] as const;
 export function Composer({
   placeholder: placeholderProp,
   className,
-  showSearch = true,
-  defaultSearchOn = true,
+  searchWeb = true,
   leading,
   onSubmit,
   onVoiceChange,
+  attach = true,
   attachIcon = "plus",
   attachLabel: attachLabelProp,
   onAttach,
   busy = false,
+  canSend = true,
+  waiting = false,
+  cannotSendReason,
+  restore,
   onStop,
-  onSearchChange,
+  onFiles,
+  onValueChange,
 }: {
   placeholder?: string;
   className?: string;
-  showSearch?: boolean;
-  defaultSearchOn?: boolean;
-  /** Extra chips after the Search chip (e.g. attached file). */
+  /** Turns from this composer may search the web (general chats); false for Documents, Image, Learn. */
+  searchWeb?: boolean;
+  /** Extra chips in the tools row (e.g. the Documents file picker). */
   leading?: React.ReactNode;
-  onSubmit?: (text: string, options: { webSearch: boolean }) => void;
+  /** Return false when nothing was sent: the text stays in the field. */
+  onSubmit?: (text: string, options: { webSearch: boolean }) => boolean | void;
   /** A reply is being generated: Enter does nothing and the send button becomes Stop. */
   busy?: boolean;
+  /**
+   * false while nothing can be sent (no usable model, a feature off, still loading): the send button is disabled and
+   * Enter keeps the text. The page shows why (e.g. ModelNotice).
+   */
+  canSend?: boolean;
+  /**
+   * Nothing can be sent only because the session and the status are still loading (e.g. right after coming back from
+   * Settings). The composer says so, and a message sent meanwhile goes out by itself once `canSend` turns true.
+   */
+  waiting?: boolean;
+  /** Why nothing can be sent (the text of the notice on the page), read out with the disabled Send button. */
+  cannotSendReason?: string | null;
+  /** Put text back in the field (a send that was refused before anything was saved); a new `key` applies it again. */
+  restore?: { text: string; key: number } | null;
   onStop?: () => void;
-  onSearchChange?: (on: boolean) => void;
   onVoiceChange?: (listening: boolean) => void;
+  /** false: no attach button (Documents: "Upload material" in the sidebar is the one upload control). */
+  attach?: boolean;
   /** Icon name in /public/icons for the attach button (Documents: "doc-clip", Image: "img-imgplus"). */
   attachIcon?: string;
   attachLabel?: string;
   /** Attach button action (Documents: open the file picker). */
   onAttach?: () => void;
+  /**
+   * General chat: files chosen with the attach button, dropped on the composer or pasted. They go to Documents (the
+   * chat never answers about a file); the typed text stays in the field.
+   */
+  onFiles?: (files: File[]) => void;
+  /** The text in the field as it changes (the attach flow carries it to Documents). */
+  onValueChange?: (value: string) => void;
 }) {
-  const m = useMessages().app.composer;
+  const msgs = useMessages();
+  const m = msgs.app.composer;
   const placeholder = placeholderProp ?? m.placeholder;
   const attachLabel = attachLabelProp ?? m.addAttachment;
   const [value, setValue] = useState("");
-  const [searchOn, setSearchOn] = useState(defaultSearchOn);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const [dragging, setDragging] = useState(false);
+  const dragDepth = useRef(0);
+  const hasFiles = (e: React.DragEvent) => Array.from(e.dataTransfer?.types ?? []).includes("Files");
+  useEffect(() => {
+    onValueChange?.(value);
+  }, [value, onValueChange]);
   const ref = useRef<HTMLTextAreaElement>(null);
+  const sendReasonId = useId();
   const status = useOptionalStatus();
   const voiceShown = status === null || status.features?.voice === true;
+  // Only once the status says search is ready (not installed / not running: the chat answers without it).
+  const webReady = featureState(status, "webSearch") === "ready";
   const voice = useVoice((text) => setValue((v) => (v ? `${v} ${text}` : text)));
   const listening = voice.state !== "idle";
   const interim = voice.partial;
+  // Khmer speech heard while Khmer voice input is not installed (non-fatal: listening goes on).
+  const voiceNote =
+    voice.notice === "KHMER_MISSING" ? format(msgs.app.setup.voiceKhmerHeard, { tick: SETUP_LABELS.voiceKhmer }) : null;
 
   useEffect(() => {
     onVoiceChange?.(listening);
   }, [listening, onVoiceChange]);
+
+  // A refused send gives the text back, unless something new was typed meanwhile. Applied while rendering (once per
+  // `restore.key`), not in an effect.
+  const [restoredKey, setRestoredKey] = useState<number | null>(null);
+  if (restore && restore.key !== restoredKey) {
+    setRestoredKey(restore.key);
+    if (restore.text && !value.trim()) setValue(restore.text);
+  }
 
   const startVoice = () => {
     if (status === null) return; // static composer (landing page)
@@ -78,13 +131,35 @@ export function Composer({
     ref.current?.focus();
   };
 
+  // Sent while still loading: queued, and sent once loading ends (no second click). Dropped when loading ends with a
+  // real reason not to send (no model, a stopped service): the page shows that reason, and the text stays.
+  const [queued, setQueued] = useState(false);
+  if (queued && !waiting && !canSend) setQueued(false);
+
   const submit = () => {
+    if (!canSend) {
+      if (waiting && (value.trim() || interim)) setQueued(true);
+      return; // nothing can be sent right now: keep the text (and keep listening)
+    }
+    setQueued(false);
     const text = [value.trim(), listening ? interim : ""].filter(Boolean).join(" ");
     if (listening) voice.stop();
     if (!text || busy) return;
-    onSubmit?.(text, { webSearch: showSearch && searchOn });
+    // The Rules panel's "Web search" switch is applied on the server; here only "may this turn search at all".
+    if (onSubmit?.(text, { webSearch: searchWeb && webReady }) === false) {
+      setValue(text); // not sent: keep what was typed, with the partial voice text
+      return;
+    }
     setValue("");
   };
+
+  const submitRef = useRef(submit);
+  useEffect(() => {
+    submitRef.current = submit;
+  });
+  useEffect(() => {
+    if (queued && canSend && !busy) submitRef.current();
+  }, [queued, canSend, busy]);
 
   return (
     <form
@@ -99,11 +174,77 @@ export function Composer({
           stopVoice();
         }
       }}
+      onDragEnter={
+        onFiles &&
+        ((e) => {
+          if (!hasFiles(e)) return;
+          e.preventDefault();
+          dragDepth.current += 1;
+          setDragging(true);
+        })
+      }
+      onDragOver={
+        onFiles &&
+        ((e) => {
+          if (!hasFiles(e)) return;
+          e.preventDefault();
+          e.dataTransfer.dropEffect = "copy";
+        })
+      }
+      onDragLeave={
+        onFiles &&
+        (() => {
+          dragDepth.current = Math.max(0, dragDepth.current - 1);
+          if (dragDepth.current === 0) setDragging(false);
+        })
+      }
+      onDrop={
+        onFiles &&
+        ((e) => {
+          if (!hasFiles(e)) return;
+          e.preventDefault();
+          dragDepth.current = 0;
+          setDragging(false);
+          onFiles(Array.from(e.dataTransfer.files));
+        })
+      }
       className={cn(
-        "glass flex w-full cursor-text flex-col rounded-[28px] py-[14px] pr-3 pl-4 transition-shadow focus-within:shadow-[var(--shadow-glass-value),0_0_0_3px_var(--brand-blue-soft)]",
+        "glass relative flex w-full cursor-text flex-col rounded-[28px] py-[14px] pr-3 pl-4 transition-shadow focus-within:shadow-[var(--shadow-glass-value),0_0_0_3px_var(--brand-blue-soft)]",
         className,
       )}
     >
+      {onFiles && (
+        <>
+          <input
+            ref={fileInput}
+            type="file"
+            multiple
+            accept={ACCEPT}
+            hidden
+            onChange={(e) => {
+              const files = Array.from(e.target.files ?? []);
+              e.target.value = "";
+              if (files.length) onFiles(files);
+            }}
+          />
+          <AnimatePresence>
+            {dragging && (
+              <motion.div
+                key="drop"
+                aria-hidden
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                transition={{ duration: DUR.fast, ease: EASE }}
+                className="pointer-events-none absolute inset-0 z-10 flex flex-col items-center justify-center gap-0.5 rounded-[28px] border-[1.5px] border-dashed border-brand-orange-line bg-background/90 px-4 text-center"
+              >
+                <span className="text-[14px] font-medium text-foreground">{msgs.app.chat.attach.dropTitle}</span>
+                <span className="text-[12px] text-muted-foreground">{format(msgs.app.chat.attach.dropHint, { mb: 25 })}</span>
+              </motion.div>
+            )}
+          </AnimatePresence>
+        </>
+      )}
       <AnimatePresence initial={false}>
         {listening && (
           <motion.div
@@ -111,7 +252,7 @@ export function Composer({
             initial={{ height: 0, opacity: 0 }}
             animate={{ height: "auto", opacity: 1 }}
             exit={{ height: 0, opacity: 0 }}
-            transition={{ duration: 0.24, ease: EASE }}
+            transition={{ duration: DUR.base, ease: EASE }}
             className="overflow-hidden"
           >
             <div role="status" aria-live="polite" className="flex items-center gap-[10px] pb-[10px]">
@@ -124,12 +265,43 @@ export function Composer({
           </motion.div>
         )}
       </AnimatePresence>
+      {/* Always in the DOM so screen readers announce the text when it appears (only the text changes). */}
+      <p role="status" className={cn("text-[12.5px] leading-[18px] text-muted-foreground", voiceNote && "pb-[10px]")}>
+        {voiceNote}
+      </p>
+      {/* Still loading: say so (after a short delay, so a quick load shows nothing). */}
+      <p role="status" className="text-[12.5px] leading-[18px] text-muted-foreground">
+        {waiting && !canSend && (
+          <motion.span
+            className="block pb-[10px]"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            transition={{ delay: queued ? 0 : 0.4, duration: DUR.base }}
+          >
+            {queued ? m.sendWhenReady : m.gettingReady}
+          </motion.span>
+        )}
+      </p>
+      {!canSend && (cannotSendReason || waiting) && (
+        <span id={sendReasonId} className="sr-only">
+          {cannotSendReason ?? m.gettingReady}
+        </span>
+      )}
 
       <textarea
         ref={ref}
         rows={1}
         value={value}
         onChange={(e) => setValue(e.target.value)}
+        onPaste={
+          onFiles &&
+          ((e) => {
+            const files = Array.from(e.clipboardData?.files ?? []);
+            if (files.length === 0) return; // plain text pastes as usual
+            e.preventDefault();
+            onFiles(files);
+          })
+        }
         onKeyDown={(e) => {
           if (e.key === "Enter" && !e.shiftKey) {
             e.preventDefault();
@@ -141,36 +313,18 @@ export function Composer({
         className="field-sizing-content max-h-40 w-full resize-none bg-transparent text-[15.5px] leading-[normal] text-foreground outline-none placeholder:text-placeholder"
       />
       <div className="mt-[10px] flex w-full items-center gap-[6px]">
-        <button
-          type="button"
-          aria-label={attachLabel}
-          onClick={onAttach}
-          className="flex size-[34px] items-center justify-center rounded-[17px] text-icon transition-colors hover:bg-accent"
-        >
-          <Icon name={attachIcon} size={18} />
-        </button>
-        {showSearch && (
-          <motion.button
+        {attach && (
+          <button
             type="button"
-            whileTap={{ scale: 0.96 }}
-            aria-pressed={searchOn}
-            onClick={() =>
-              setSearchOn((v) => {
-                onSearchChange?.(!v);
-                return !v;
-              })
-            }
-            className={cn(
-              "flex items-center justify-center gap-[6px] rounded-full px-3 py-[7px] text-[12.5px] font-medium transition-[background,color,box-shadow] duration-200",
-              searchOn
-                ? "bg-primary-fill"
-                : "border border-border text-foreground hover:bg-accent",
-            )}
+            aria-label={onFiles && !onAttach ? (attachLabelProp ?? msgs.app.chat.attach.button) : attachLabel}
+            title={onFiles && !onAttach ? (attachLabelProp ?? msgs.app.chat.attach.button) : undefined}
+            onClick={onAttach ?? (onFiles ? () => fileInput.current?.click() : undefined)}
+            className="flex size-[34px] items-center justify-center rounded-[17px] text-icon transition-colors hover:bg-accent"
           >
-            <Icon name="globe" size={14} />
-            {m.search}
-          </motion.button>
+            <Icon name={attachIcon} size={18} />
+          </button>
         )}
+        {status && <RulesButton />}
         {leading}
         <div className="h-px min-w-px flex-1" />
         {voice.error && (
@@ -216,8 +370,10 @@ export function Composer({
           <motion.button
             type="submit"
             aria-label={m.send}
-            whileTap={{ scale: 0.92 }}
-            className="bg-primary-fill flex size-9 items-center justify-center rounded-[18px] transition-opacity disabled:opacity-60"
+            aria-disabled={!canSend || undefined}
+            aria-describedby={!canSend && (cannotSendReason || waiting) ? sendReasonId : undefined}
+            whileTap={canSend ? { scale: 0.92 } : undefined}
+            className="bg-primary-fill flex size-9 items-center justify-center rounded-[18px] transition-opacity aria-disabled:cursor-not-allowed aria-disabled:opacity-40"
           >
             <Icon name="up" size={17} />
           </motion.button>

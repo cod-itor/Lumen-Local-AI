@@ -1,61 +1,45 @@
 #!/usr/bin/env bash
-# One-time setup of Lumen on a new Mac. Safe to run again: it skips what is already done.
-set -euo pipefail
-cd "$(dirname "$0")"
-# ./setup.sh --images also installs image generation (FLUX.2 klein 4B, 4-bit: ~4.6 GB + ~1 GB of libraries).
-IMAGES=false; for a in "$@"; do [ "$a" = "--images" ] && IMAGES=true; done
-[ -d ai-service/models/flux2-klein-4b-mflux-4bit/transformer ] && IMAGES=true
-say() { printf "\n\033[1m▸ %s\033[0m\n" "$*"; }
-need() { command -v "$1" >/dev/null || { echo "Missing: $1 — $2"; exit 1; }; }
+# Lumen setup: checks this computer, installs what is missing and lets you choose the features.
+# Safe to run again at any time: a second run only does what is missing. ./setup.sh --help lists the options.
 
-say "Checking tools"
-need docker "install Docker Desktop: https://www.docker.com/products/docker-desktop/"
-need ollama "install Ollama: https://ollama.com/download"
-need java   "install JDK 21+: brew install --cask temurin@21"
-need uv     "install uv: brew install uv"
-need npm    "install Node 20+: brew install node"
-java -version 2>&1 | grep -Eq 'version "(2[1-9]|[3-9][0-9])' || { echo "JDK 21 or newer is required"; exit 1; }
-
-say "Settings files (.env) with fresh secrets"
-rand() { openssl rand -base64 "$1" | tr -d '\n'; }
-TOKEN=$(rand 32 | tr -d '/+=')
-if [ ! -f ai-service/.env ]; then sed "s|^INTERNAL_TOKEN=.*|INTERNAL_TOKEN=$TOKEN|" ai-service/.env.example > ai-service/.env; fi
-if [ ! -f backend/.env ]; then
-  T=$(grep '^INTERNAL_TOKEN=' ai-service/.env | cut -d= -f2 | awk '{print $1}')
-  sed -e "s|^JWT_SECRET=.*|JWT_SECRET=$(rand 48 | tr -d '/+=')|" \
-      -e "s|^AI_SERVICE_TOKEN=.*|AI_SERVICE_TOKEN=$T|" \
-      -e "s|^PROVIDER_KEY_SECRET=.*|PROVIDER_KEY_SECRET=$(rand 32)|" backend/.env.example > backend/.env
+# Run by bash even when started as `sh setup.sh`; never sourced into the person's shell.
+if [ -n "${ZSH_EVAL_CONTEXT:-}" ] && case $ZSH_EVAL_CONTEXT in *file*) true ;; *) false ;; esac; then
+  echo "Run it as ./setup.sh (not with source)."
+  return 1
 fi
-[ -f frontend/.env.local ] || cp frontend/.env.example frontend/.env.local
-
-say "Database + web search (Docker)"
-docker info >/dev/null 2>&1 || { open -a Docker; echo "Waiting for Docker…"; until docker info >/dev/null 2>&1; do sleep 2; done; }
-docker compose up -d postgres searxng
-
-say "Ollama models: llama3.2 (2.0 GB) + embeddinggemma (0.6 GB)"
-ollama list >/dev/null 2>&1 || { open -a Ollama; until ollama list >/dev/null 2>&1; do sleep 2; done; }
-ollama pull llama3.2
-ollama pull embeddinggemma
-
-say "AI service (Python)"
-UVG=(); $IMAGES && UVG=(--group images)
-(cd ai-service && uv sync --frozen ${UVG[@]+"${UVG[@]}"} && uv run ${UVG[@]+"${UVG[@]}"} python scripts/validate_rules.py >/dev/null)
-say "Khmer translation model (one-time ~3 GB download, keeps 0.6 GB)"
-(cd ai-service && uv run python scripts/download_models.py --translation)
-say "Voice models: Whisper small EN (0.5 GB) + Khmer Whisper (one-time ~3 GB download, keeps ~0.3 GB)"
-(cd ai-service && uv run python scripts/download_models.py --voice)
-say "Background removal model (isnet-general-use, 170 MB)"
-(cd ai-service && uv run python scripts/download_models.py --background)
-if $IMAGES; then
-  say "Image generation model (FLUX.2 klein 4B, 4-bit, ~4.6 GB)"
-  (cd ai-service && uv run --group images python scripts/download_models.py --images)
-else
-  echo "Image generation is off. Run ./setup.sh --images to install it (~6 GB)."
+if [ -z "${LUMEN_REEXEC:-}" ] && { [ -z "${BASH_VERSION:-}" ] || case ":${SHELLOPTS:-}:" in *:posix:*) true ;; *) false ;; esac; }; then
+  unset POSIXLY_CORRECT
+  LUMEN_REEXEC=1 exec bash "$0" "$@"
+fi
+if [ "${BASH_SOURCE[0]}" != "$0" ]; then
+  echo "Run it as ./setup.sh (not with source)."
+  return 1
 fi
 
-say "Backend (Java)"
-(cd backend && ./mvnw -q -DskipTests package)
-say "Frontend (Next.js)"
-(cd frontend && npm ci --no-audit --no-fund && npx next build)
+lumen_find_root() { # the folder of this file, also through symlinks and paths with spaces
+  local src=${BASH_SOURCE[0]} dir
+  while [ -L "$src" ]; do
+    dir=$(cd -P "$(dirname "$src")" && pwd)
+    src=$(readlink "$src")
+    case $src in /*) ;; *) src="$dir/$src" ;; esac
+  done
+  cd -P "$(dirname "$src")" && pwd
+}
 
-say "Done. Start Lumen with ./start.sh"
+main() {
+  LUMEN_ROOT=$(lumen_find_root) || exit 1
+  local f
+  for f in common features envfile scan tools run install; do
+    if [ ! -f "$LUMEN_ROOT/scripts/lib/$f.sh" ]; then
+      echo "LUMEN-INCOMPLETE  scripts/lib/$f.sh is missing: this copy of Lumen is incomplete."
+      echo "      Do:   Get a complete copy again: git clone (or git pull) in a new folder, then ./setup.sh"
+      exit 1
+    fi
+    # shellcheck source=/dev/null
+    . "$LUMEN_ROOT/scripts/lib/$f.sh"
+  done
+  setup_main "$@"
+  exit $?
+}
+
+main "$@"

@@ -3,7 +3,7 @@ export const providers = {
   title: "Your models",
   description:
     "Choose which model answers your chats. The host model runs in Lumen on this computer; you can also run a model inside your browser or use your own Ollama.",
-  back: "Settings",
+  back: "Models",
   loading: "Loading your models…",
   loadFailed: "Couldn't load your models.",
   retry: "Retry",

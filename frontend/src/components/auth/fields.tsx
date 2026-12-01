@@ -11,6 +11,7 @@ import { useMessages, useTranslate } from "@/i18n/provider";
 import { passwordScore, PASSWORD_RULES } from "@/lib/validation/auth";
 import { cn } from "@/lib/utils";
 import { fieldErrorClass } from "./form-utils";
+import { DUR, EASE } from "@/lib/motion";
 
 const groupClass = "h-11 rounded-xl bg-background/40 dark:bg-input/30";
 
@@ -50,7 +51,7 @@ export function PasswordInput({ className, ...props }: Omit<ComponentProps<"inpu
               initial={{ opacity: 0, scale: 0.6, rotate: -30 }}
               animate={{ opacity: 1, scale: 1, rotate: 0 }}
               exit={{ opacity: 0, scale: 0.6, rotate: 30 }}
-              transition={{ duration: 0.16 }}
+              transition={{ duration: DUR.fast }}
               className="flex"
             >
               {visible ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
@@ -85,7 +86,7 @@ export function PasswordStrength({ value, id }: { value: string; id?: string }) 
               className={cn("block h-full origin-left rounded-full transition-colors duration-300", level.bar)}
               initial={false}
               animate={{ scaleX: i < score ? 1 : 0 }}
-              transition={{ duration: 0.3, ease: [0.22, 1, 0.36, 1], delay: i * 0.03 }}
+              transition={{ duration: DUR.base, ease: EASE, delay: i * 0.03 }}
             />
           </span>
         ))}
@@ -164,7 +165,7 @@ export function SubmitButton({
           initial={{ opacity: 0, y: 10 }}
           animate={{ opacity: 1, y: 0 }}
           exit={{ opacity: 0, y: -10 }}
-          transition={{ duration: 0.18 }}
+          transition={{ duration: DUR.fast }}
           className="flex items-center gap-2"
         >
           {state === "pending" && <Spinner />}

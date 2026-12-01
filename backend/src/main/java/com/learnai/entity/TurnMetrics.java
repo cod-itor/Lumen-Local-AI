@@ -100,6 +100,10 @@ public class TurnMetrics {
     @Column(nullable = false, length = 18)
     private String status;
 
+    /** prepare_context.webOutcome of a turn that asked for web search (SEARCHED, SKIPPED, NO_RESULTS, UNAVAILABLE). */
+    @Column(name = "web_search", length = 12)
+    private String webSearch;
+
     @CreationTimestamp
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;

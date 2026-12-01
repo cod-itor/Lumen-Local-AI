@@ -46,6 +46,75 @@ def _sentences(text: str, khmer_ends: list[str]) -> list[tuple[int, int]]:
     return spans
 
 
+_FENCE = re.compile(r"^\s{0,3}(`{3,}|~{3,})")
+_HEADING = re.compile(r"^\s{0,3}#{1,6}(\s|$)")
+_ITEM = re.compile(r"^\s*(?:[-*+•]|\d{1,3}[.)])\s+\S")
+
+
+def _is_row(line: str) -> bool:
+    t = line.strip()
+    return t.startswith("|") or t.count("|") >= 2
+
+
+def _trim(text: str, a: int, b: int) -> tuple[int, int] | None:
+    seg = text[a:b]
+    if not seg.strip():
+        return None
+    return a + len(seg) - len(seg.lstrip()), a + len(seg.rstrip())
+
+
+def _blocks(text: str, khmer_ends: list[str]) -> list[tuple[int, int, str]]:
+    """Units of a Markdown or text page that keeps its lines: (start, end, kind). A code block, a table row, a list
+    item (with its continuation lines) and a heading are each one unit; prose paragraphs are cut into sentences."""
+    units: list[tuple[int, int, str]] = []
+    para: tuple[int, int] | None = None  # a prose paragraph being collected
+    item: tuple[int, int] | None = None
+    fence: tuple[str, int] | None = None  # (marker, start offset)
+
+    def flush() -> None:
+        nonlocal para, item
+        if para:
+            a, b = para
+            units.extend((a + x, a + y, "text") for x, y in _sentences(text[a:b], khmer_ends))
+        if item and (span := _trim(text, *item)):
+            units.append((*span, "item"))
+        para = item = None
+
+    pos = 0
+    for line in text.split("\n"):
+        a, b = pos, pos + len(line)
+        pos = b + 1
+        m = _FENCE.match(line)
+        if fence is not None:
+            if m and m.group(1)[0] == fence[0][0] and len(m.group(1)) >= len(fence[0]):
+                if span := _trim(text, fence[1], b):
+                    units.append((*span, "code"))
+                fence = None
+            continue
+        if m:
+            flush()
+            fence = (m.group(1), a)
+            continue
+        if not line.strip():
+            flush()
+            continue
+        if _HEADING.match(line) or _is_row(line):
+            flush()
+            if span := _trim(text, a, b):
+                units.append((*span, "heading" if _HEADING.match(line) else "row"))
+        elif _ITEM.match(line):
+            flush()
+            item = (a, b)
+        elif item is not None:
+            item = (item[0], b)  # the item's continuation
+        else:
+            para = (para[0], b) if para else (a, b)
+    if fence is not None and (span := _trim(text, fence[1], len(text))):
+        units.append((*span, "code"))  # a code block that is never closed runs to the end
+    flush()
+    return units
+
+
 def _greedy(s: str, bounds: list[int], target: int, harness: dict[str, Any]) -> list[tuple[int, int]]:
     """Pack `s` into pieces of at most `target` tokens, cutting only at `bounds` (offsets into `s`)."""
     out: list[tuple[int, int]] = []
@@ -100,15 +169,34 @@ def _split_long(text: str, span: tuple[int, int], target: int, harness: dict[str
     return [(a + x, a + y) for x, y in out if s[x:y].strip()]
 
 
-def chunk_pages(pages: list[str], paginated: bool, harness: dict[str, Any]) -> list[Chunk]:
+def _split_lines(text: str, span: tuple[int, int], target: int, harness: dict[str, Any]) -> list[tuple[int, int]]:
+    """A code block longer than the target is cut between its lines (a line still too long, by _split_long)."""
+    a, b = span
+    s = text[a:b]
+    out: list[tuple[int, int]] = []
+    for x, y in _greedy(s, [m.end() for m in re.finditer(r"\n", s)], target, harness):
+        if piece := _trim(text, a + x, a + y):
+            out += _split_long(text, piece, target, harness)
+    return out
+
+
+def chunk_pages(pages: list[str], paginated: bool, harness: dict[str, Any], *, structured: bool = False) -> list[Chunk]:
+    """`structured` (Markdown and text files, cleaned with keep_lines): chunks are cut between code blocks, table
+    rows, list items and headings, never inside a table row, and a new chunk starts at a heading when the current
+    one is big enough. PDF and DOCX pages are packed by sentences."""
     cfg = harness["chunking"]
     target, overlap, minimum = cfg["targetTokens"], cfg["overlapTokens"], cfg["minChunkTokens"]
+    khmer_ends = cfg.get("khmerSentenceEnds", ["។", "៕", "?", "!"])
     chunks: list[Chunk] = []
     for n, text in enumerate(pages, start=1):
         page = n if paginated else None
         units: list[tuple[int, int]] = []
-        for sp in _sentences(text, cfg.get("khmerSentenceEnds", ["។", "៕", "?", "!"])):
-            units += _split_long(text, sp, target, harness)
+        headings: set[int] = set()  # unit indexes that start a section
+        spans = _blocks(text, khmer_ends) if structured else [(a, b, "text") for a, b in _sentences(text, khmer_ends)]
+        for a, b, kind in spans:
+            if kind == "heading":
+                headings.add(len(units))
+            units += (_split_lines if kind == "code" else _split_long)(text, (a, b), target, harness)
         if not units:
             continue
         toks = [_tok(text[a:b], harness) for a, b in units]
@@ -117,6 +205,8 @@ def chunk_pages(pages: list[str], paginated: bool, harness: dict[str, Any]) -> l
         while i < len(units):
             j, total = i, 0
             while j < len(units) and (j == i or total + toks[j] <= target):
+                if j > i and j in headings and total >= minimum:
+                    break  # a section starts here
                 total += toks[j]
                 j += 1
             page_chunks.append((i, j))
@@ -129,8 +219,8 @@ def chunk_pages(pages: list[str], paginated: bool, harness: dict[str, Any]) -> l
             i = max(k, i + 1)
             # The overlap only helps when the next unit fits behind it; otherwise the "new" chunk would end at the
             # same place as this one (a pure suffix), so start cleanly at the next unit.
-            if sum(toks[i:j]) + toks[j] > target:
-                i = j
+            if sum(toks[i:j]) + toks[j] > target or j in headings:
+                i = j  # (a section starts cleanly at its heading, without the end of the one before)
         if len(page_chunks) > 1:
             last_i, last_j = page_chunks[-1]
             if sum(toks[last_i:last_j]) < minimum:

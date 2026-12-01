@@ -5,9 +5,9 @@ import { AlertCircle } from "lucide-react";
 import { useCallback, type ReactNode } from "react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Card, CardContent } from "@/components/ui/card";
-import { EASE } from "@/components/landing/motion";
 import { useTranslate } from "@/i18n/provider";
 import { cn } from "@/lib/utils";
+import { DUR, EASE } from "@/lib/motion";
 
 /**
  * Content of one auth step: badge, title, form, footer. The glass card frame
@@ -84,7 +84,7 @@ export function FormAlert({ message }: { message: string | null }) {
           initial={{ opacity: 0, y: -6 }}
           animate={{ opacity: 1, y: 0 }}
           exit={{ opacity: 0, y: -6 }}
-          transition={{ duration: 0.2, ease: EASE }}
+          transition={{ duration: DUR.base, ease: EASE }}
         >
           <Alert variant="destructive" className="rounded-xl border-destructive/30 bg-destructive/10">
             <AlertCircle />

@@ -23,11 +23,25 @@ JDK 21+ (`brew install --cask temurin@21`), [uv](https://docs.astral.sh/uv/) (`b
 ## Set up and run
 
 ```bash
-./setup.sh            # once: .env files with fresh secrets, Postgres + SearXNG, Ollama models, Python/Java/Node
-                      # builds, translation + voice + background-removal models
-./setup.sh --images   # optional: also install image generation (FLUX.2 klein 4B, 4-bit, ~6 GB)
-./start.sh            # starts everything; open http://localhost:3000 — Ctrl+C stops it (logs in logs/)
+./setup.sh --check    # only check this computer: tools, memory, disk, ports (changes nothing)
+./setup.sh            # checks, asks which features you want, then installs only those
+./start.sh            # starts everything and opens http://localhost:3000 — Ctrl+C stops it (logs in logs/)
 ```
+
+**setup.sh** checks the computer first and names every problem with a code (`LUMEN-…`), why it matters and what
+to do. Missing tools can be installed with Homebrew (`--install-tools`, or it asks). It then lets you pick a preset
+(normal, recommended, everything) or single features, writes the `.env` files with fresh secrets (never printed),
+and downloads and builds only what the choice needs. Run it again at any time to add or remove a feature; a
+second run only does what is missing, and a feature you turn off keeps its files. Useful options: `--yes` (no
+questions), `--features chat,documents,web,voice-en`, `--images` (FLUX.2 klein 4B, ~6 GB), `--no-start`,
+`--help` for the rest. Step logs are in `.lumen/logs/`.
+
+**start.sh** never downloads anything. It opens Docker Desktop and Ollama when they are closed, starts only the
+parts the saved choice needs (on 127.0.0.1), rebuilds the website or backend when the code is newer than the
+build, and then keeps watching: a part that stops, Docker or Ollama going away, or low memory is reported in the
+same window. Ctrl+C stops only what this start started (containers keep their data; Docker Desktop and an Ollama
+app that was already open are left running). From another terminal: `./start.sh --status`, `./start.sh --stop`.
+`--no-open` skips opening the browser; `LUMEN_BACKEND_MEMORY=2g ./start.sh` gives the backend more memory.
 
 Sign up in the app; accounts whose email is listed in `ADMIN_EMAILS` (backend `.env`) are admins. Without `--images` the Image tab
 still writes prompts but shows "Image generation needs the host machine" instead of generating.
@@ -76,6 +90,7 @@ cd frontend && npx tsc --noEmit && npx eslint src && npx next build
 cd ai-service && uv run python scripts/validate_rules.py                       # rules/ checks
 cd ai-service && uv run python scripts/run_evals.py --mode QUICK|FULL           # Model Test on the host model
 cd ai-service && uv run python scripts/calibrate.py --retrieval --support --tokens   # threshold calibration
+bash scripts/tests/run-tests.sh [start]                                         # setup.sh / start.sh with fake tools
 ```
 
 Change anything in `rules/` → run the Model Test and note the score in `CLAUDE.md` → Decisions.

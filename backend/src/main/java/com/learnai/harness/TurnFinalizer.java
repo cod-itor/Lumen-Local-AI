@@ -73,6 +73,7 @@ public class TurnFinalizer {
             req.set("user", ctx.user(t));
             req.set("provider", p == null ? json.createObjectNode().put("kind", t.getProviderKind().name())
                     .put("model", t.getModel()) : ctx.provider(p));
+            req.set("disabledRules", ctx.disabledRules(t));
             req.set("context", t.getPrepareContext());
             var handler = handlers.get(t.getTask());
             if (handler.isPresent()) req.set("taskInput", handler.get().taskInput(t));
@@ -147,7 +148,7 @@ public class TurnFinalizer {
         MessageDto msg = store.applyMessage(id, List.of(TurnStatus.FINALIZING), ts, new TurnStore.MessageResult(
                 resp.path("content").asString(""), resp.path("originalContent").asString(null),
                 resp.path("translations"), ms, guard, resp.path("grounding"), resp.path("suggestions"),
-                output.path("stats"), resp.path("finishReason").asString(finish)), null);
+                output.path("stats"), resp.path("finishReason").asString(finish), resp.path("rulesOff")), null);
         if (msg == null) return new Lost();
         return new Terminal(result(t, ts, msg, null, guardAction));
     }

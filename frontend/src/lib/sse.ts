@@ -32,7 +32,9 @@ export async function postSse(path: string, body: unknown, signal?: AbortSignal)
     method: "POST",
     body: JSON.stringify(body),
     signal,
-    headers: { Accept: "text/event-stream" },
+    // JSON is listed too: an error raised before the stream opens has a JSON body, and the backend
+    // answers 500 with no body when the request accepts only an event stream.
+    headers: { Accept: "text/event-stream, application/json" },
   });
   return readSse(res);
 }

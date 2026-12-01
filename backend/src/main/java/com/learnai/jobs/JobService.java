@@ -1,5 +1,6 @@
 package com.learnai.jobs;
 
+import com.learnai.client.AiFeatures;
 import com.learnai.dto.response.JobDto;
 import com.learnai.entity.Job;
 import com.learnai.entity.enums.JobStatus;
@@ -14,7 +15,9 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -67,15 +70,53 @@ public class JobService {
         if (j.getStatus() == JobStatus.SUCCEEDED) {
             w.finish("done", toDto(j));
         } else {
-            String code = j.getStatus() == JobStatus.CANCELLED ? "CANCELLED" : errorCode(j);
-            w.finish("error", Map.of("code", code, "message", j.getError() == null ? "The job failed." : j.getError(),
-                    "retryable", "AI_SERVICE_UNAVAILABLE".equals(code) || "AI_TIMEOUT".equals(code)));
+            boolean cancelled = j.getStatus() == JobStatus.CANCELLED;
+            w.finish("error", errorEvent(cancelled ? "CANCELLED" : errorCode(j), j.getError(),
+                    cancelled ? null : storedDetails(j)));
         }
     }
 
     private static String errorCode(Job j) {
-        return j.getResult() != null && j.getResult().path("errorCode").isString()
-                ? j.getResult().path("errorCode").asString() : "INTERNAL_ERROR";
+        String code = stored(j, "errorCode");
+        return code == null ? "INTERNAL_ERROR" : code;
+    }
+
+    /** `{feature, reason?}` kept in a failed job's result, or null (a job stored before reasons has none). */
+    private static Map<String, Object> storedDetails(Job j) {
+        String feature = stored(j, "feature");
+        if (feature == null) return null;
+        String reason = stored(j, "reason");
+        return reason == null ? Map.of("feature", feature) : Map.of("feature", feature, "reason", reason);
+    }
+
+    private static String stored(Job j, String key) {
+        return j.getResult() != null && j.getResult().path(key).isString() ? j.getResult().path(key).asString() : null;
+    }
+
+    /**
+     * `result` of a failed job: `{ errorCode, feature?, reason? }` (`details` of a FEATURE_UNAVAILABLE refusal).
+     */
+    ObjectNode errorResult(String code, Map<String, Object> details) {
+        ObjectNode r = json.createObjectNode().put("errorCode", code);
+        if (details != null && details.get("feature") instanceof String f) {
+            r.put("feature", f);
+            if (details.get("reason") instanceof String reason) r.put("reason", reason);
+        }
+        return r;
+    }
+
+    /**
+     * The job `error` event. A refusal keeps `details` (`{feature, reason}`) so the client can pick its own EN/KM
+     * text; a feature that is installed but not running works again once it runs, so that one is retryable.
+     */
+    static Map<String, Object> errorEvent(String code, String message, Map<String, Object> details) {
+        Map<String, Object> e = new LinkedHashMap<>();
+        e.put("code", code == null ? "INTERNAL_ERROR" : code);
+        e.put("message", message == null ? "The job failed." : message);
+        boolean notRunning = details != null && AiFeatures.NOT_RUNNING.equals(details.get("reason"));
+        e.put("retryable", "AI_SERVICE_UNAVAILABLE".equals(code) || "AI_TIMEOUT".equals(code) || notRunning);
+        if (details != null && details.get("feature") instanceof String) e.put("details", details);
+        return e;
     }
 
     public JobDto cancel(UUID userId, UUID id) {

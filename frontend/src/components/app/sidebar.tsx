@@ -1,12 +1,13 @@
 "use client";
 
-import { AnimatePresence, motion } from "motion/react";
+import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import Link from "next/link";
 import { LogOut, MoveHorizontal, Settings } from "lucide-react";
-import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { usePathname } from "next/navigation";
+import { useRef, useState } from "react";
 import { useTheme } from "next-themes";
 import { Icon } from "@/components/icon";
+import { NewDocsChatDialog } from "@/components/documents/new-docs-chat";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -19,14 +20,15 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { LOCALE_LABEL, LOCALES, isLocale } from "@/i18n/config";
-import { setLocale, useLocale, useLocalized, useMessages } from "@/i18n/provider";
+import { setLocale, useLocale, useMessages } from "@/i18n/provider";
 import { useSession } from "@/lib/session";
+import { openSettings } from "@/lib/settings-modal";
 import { cn } from "@/lib/utils";
 import type { ModelStatus, User } from "@/types";
 import { ResizeHandle, useResizableWidth } from "./resize-handle";
 import { useShell } from "./shell-context";
+import { DUR, EASE } from "@/lib/motion";
 
-const EASE = [0.22, 1, 0.36, 1] as const;
 
 /* ------------------------------------------------------------------ frame */
 
@@ -45,6 +47,8 @@ export function SidebarFrame({
 }) {
   const { isDesktop, sidebarOpen, mobileNavOpen, setMobileNavOpen, toggleSidebar } = useShell();
   const m = useMessages().app.sidebar;
+  // Reduce motion: the panel opens and closes at once (MotionConfig only stops transforms; this is a width change).
+  const reduce = useReducedMotion();
   const rs = useResizableWidth({
     storageKey: "lumen:sidebar-width",
     defaultWidth: 272,
@@ -93,7 +97,7 @@ export function SidebarFrame({
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
-              transition={{ duration: 0.2 }}
+              transition={{ duration: DUR.base }}
               className="fixed inset-0 z-40 bg-black/45"
             />
             <motion.aside
@@ -102,7 +106,7 @@ export function SidebarFrame({
               initial={{ x: "-105%" }}
               animate={{ x: 0 }}
               exit={{ x: "-105%" }}
-              transition={{ duration: 0.3, ease: EASE }}
+              transition={{ duration: DUR.base, ease: EASE }}
               className="glass fixed inset-y-2 left-2 z-50 flex w-[min(300px,calc(100vw-48px))] flex-col gap-[2px] rounded-[28px] bg-background/80 px-3 pt-4 pb-[14px]"
             >
               {panel}
@@ -121,7 +125,7 @@ export function SidebarFrame({
           initial={{ width: 0, opacity: 0 }}
           animate={{ width: rs.width + 16, opacity: 1 }}
           exit={{ width: 0, opacity: 0 }}
-          transition={rs.dragging ? { duration: 0 } : { duration: 0.32, ease: EASE }}
+          transition={rs.dragging || reduce ? { duration: 0 } : { duration: DUR.slow, ease: EASE }}
           className="relative h-full shrink-0 overflow-hidden"
         >
           <motion.aside
@@ -129,7 +133,7 @@ export function SidebarFrame({
             initial={{ x: -24 }}
             animate={{ x: 0 }}
             exit={{ x: -24 }}
-            transition={{ duration: 0.32, ease: EASE }}
+            transition={{ duration: DUR.slow, ease: EASE }}
             style={{ width: rs.width }}
             className="glass flex h-full flex-col gap-[2px] rounded-[28px] px-3 pt-4 pb-[14px]"
           >
@@ -155,7 +159,7 @@ export function SidebarClosedControls() {
           initial={{ opacity: 0, scale: 0.9 }}
           animate={{ opacity: 1, scale: 1 }}
           exit={{ opacity: 0, scale: 0.9 }}
-          transition={{ duration: 0.22, ease: EASE }}
+          transition={{ duration: DUR.base, ease: EASE }}
           className="glass flex h-[42px] w-[76px] shrink-0 items-center justify-center gap-[2px] rounded-[16px] p-1"
         >
           <button
@@ -166,16 +170,60 @@ export function SidebarClosedControls() {
           >
             <Icon name="panel" size={17} />
           </button>
-          <Link
-            href="/chat"
-            aria-label={m.newChat}
-            className="flex size-[32px] items-center justify-center rounded-[12px] text-icon transition-colors hover:bg-accent"
-          >
-            <Icon name="edit" size={17} />
-          </Link>
+          <NewForTab />
         </motion.div>
       )}
     </AnimatePresence>
+  );
+}
+
+/**
+ * The pencil means "new" for the tab you are in (owner): a new chat in Chat, the files picker in Documents, a new
+ * session in Image, the goal field in Learn.
+ */
+function NewForTab() {
+  const pathname = usePathname();
+  const msgs = useMessages();
+  const [picking, setPicking] = useState(false);
+  const cls = "flex size-[32px] items-center justify-center rounded-[12px] text-icon transition-colors hover:bg-accent";
+  const pencil = <Icon name="edit" size={17} />;
+  if (pathname.startsWith("/documents")) {
+    return (
+      <>
+        <button type="button" aria-label={msgs.app.documents.newChat.button} onClick={() => setPicking(true)} className={cls}>
+          {pencil}
+        </button>
+        <NewDocsChatDialog open={picking} onOpenChange={setPicking} />
+      </>
+    );
+  }
+  if (pathname.startsWith("/image")) {
+    return (
+      <Link href="/image" aria-label={msgs.app.sidebar.newImage} className={cls}>
+        {pencil}
+      </Link>
+    );
+  }
+  if (pathname.startsWith("/learn")) {
+    return (
+      <button
+        type="button"
+        aria-label={msgs.app.learn.live.newGoal}
+        onClick={() => {
+          const field = document.getElementById("learn-goal");
+          field?.scrollIntoView({ block: "nearest" });
+          field?.focus();
+        }}
+        className={cls}
+      >
+        {pencil}
+      </button>
+    );
+  }
+  return (
+    <Link href="/chat" aria-label={msgs.app.sidebar.newChat} className={cls}>
+      {pencil}
+    </Link>
   );
 }
 
@@ -248,7 +296,7 @@ export function SidebarSection({
         className="flex w-full items-center gap-1 pt-[18px] pb-[6px] pl-[10px] text-left"
       >
         <span className="text-[12.5px] font-medium text-subtle">{title}</span>
-        <motion.span animate={{ rotate: open ? 0 : -90 }} transition={{ duration: 0.2 }}>
+        <motion.span animate={{ rotate: open ? 0 : -90 }} transition={{ duration: DUR.base }}>
           <Icon name="caret" size={10} className="text-subtle" />
         </motion.span>
       </button>
@@ -258,7 +306,7 @@ export function SidebarSection({
             initial={{ height: 0, opacity: 0 }}
             animate={{ height: "auto", opacity: 1 }}
             exit={{ height: 0, opacity: 0 }}
-            transition={{ duration: 0.24, ease: EASE }}
+            transition={{ duration: DUR.base, ease: EASE }}
             className="flex flex-col gap-[2px] overflow-hidden"
           >
             {children}
@@ -309,9 +357,14 @@ export function SidebarHistoryItem({
 
 function ModelStatusCard({ status }: { status: ModelStatus }) {
   const labels = useMessages().app.sidebar.status;
-  const detail = useLocalized(status.detail);
   const dot =
-    status.state === "ready" ? "bg-success" : status.state === "loading" ? "bg-yellow" : "bg-subtle";
+    status.state === "ready"
+      ? "bg-success"
+      : status.state === "loading"
+        ? "bg-yellow"
+        : status.state === "unavailable"
+          ? "bg-destructive"
+          : "bg-subtle";
   return (
     <div className="glass mt-2 flex w-full shrink-0 flex-col gap-[3px] rounded-[14px] px-3 py-[10px]">
       <div className="flex w-full items-center gap-[7px]">
@@ -319,16 +372,23 @@ function ModelStatusCard({ status }: { status: ModelStatus }) {
         <span className="min-w-0 flex-1 text-[12.5px] font-medium text-foreground">
           {status.name}
         </span>
-        <span className="shrink-0 text-[11.5px] text-success-foreground">{labels[status.state]}</span>
+        <span
+          className={cn(
+            "shrink-0 text-[11.5px]",
+            status.state === "ready" ? "text-success-foreground" : "text-muted-foreground",
+          )}
+        >
+          {labels[status.state]}
+        </span>
       </div>
-      <span className="text-[11px] text-muted-foreground">{detail}</span>
+      <span className="text-[11px] text-muted-foreground">{status.detail}</span>
     </div>
   );
 }
 
 function AccountRow({ user }: { user: User }) {
   const { theme, setTheme } = useTheme();
-  const router = useRouter();
+  const settingsTrigger = useRef<HTMLButtonElement>(null);
   const { logout } = useSession();
   const { setMobileNavOpen, setChatWidthOpen } = useShell();
   const messages = useMessages();
@@ -345,6 +405,7 @@ function AccountRow({ user }: { user: User }) {
       </span>
       <DropdownMenu>
         <DropdownMenuTrigger
+          ref={settingsTrigger}
           aria-label={m.settings}
           className="flex size-[30px] items-center justify-center rounded-[15px] text-icon transition-colors hover:bg-accent data-[popup-open]:bg-accent"
         >
@@ -383,7 +444,12 @@ function AccountRow({ user }: { user: User }) {
             </DropdownMenuItem>
           </DropdownMenuGroup>
           <DropdownMenuSeparator />
-          <DropdownMenuItem onClick={() => router.push("/settings")}>
+          <DropdownMenuItem
+            onClick={() => {
+              setMobileNavOpen(false);
+              openSettings(undefined, settingsTrigger.current);
+            }}
+          >
             <Settings />
             {m.settingsAndModels}
           </DropdownMenuItem>

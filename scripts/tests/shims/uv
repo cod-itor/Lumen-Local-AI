@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+. "$(dirname "$0")/_lib.sh"
+log_call "$@"
+case $1 in
+  --version) echo "uv $(cat "$S/uv.version" 2>/dev/null || echo 0.12.13) (Homebrew 2026-11-01)"; exit 0 ;;
+  sync)
+    case "$*" in *--check*) [ -f "$S/venv.stale" ] && exit 1; exit 0 ;; esac
+    [ -f "$S/fail.uv" ] && { echo "error: Failed to download distribution (network)"; exit 1; }
+    [ -f "$S/slow" ] && sleep 8
+    mkdir -p .venv/bin .venv/lib/python3.12/site-packages
+    cp "$(dirname "$0")/../fake-python" .venv/bin/python && chmod +x .venv/bin/python
+    case "$*" in *"--group images"*) mkdir -p .venv/lib/python3.12/site-packages/mflux ;; esac
+    rm -f "$S/venv.stale"; echo "Installed 180 packages"; exit 0 ;;
+  run)
+    [ -f "$S/fail.ai" ] && { echo "Traceback (most recent call last):"; echo "ModuleNotFoundError: No module named 'fastapi'"; exit 1; }
+    serve 8001 python3.12 ;;
+esac
+exit 0

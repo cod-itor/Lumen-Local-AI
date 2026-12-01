@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useRef, useState } from "react";
-import { api, ApiError } from "@/lib/api";
+import { api, ApiError, refusalOf, retryableRefusal } from "@/lib/api";
 import { providerRegistry } from "@/lib/providers/registry";
 import { describeProviderError, type ClientModelProvider, type GenerateDone, type ProviderErrorKind } from "@/lib/providers/types";
 import { postSse } from "@/lib/sse";
@@ -25,6 +25,7 @@ import type {
   TurnStage,
 } from "@/types/api";
 import { createClientGuard, stripReasoning } from "./clientGuard";
+import { mergeWeb, type WebProgress } from "./webProgress";
 
 /**
  * One harness turn at a time (FRONTEND.md §4).
@@ -41,6 +42,10 @@ export type TurnFailure = {
   userMessageId: string | null;
   /** Set for PROVIDER_ERROR: what went wrong with the browser-side model. */
   providerError?: ProviderErrorKind;
+  /** Set for FEATURE_UNAVAILABLE: the status flag of the feature that is off (`details.feature`). */
+  feature?: string;
+  /** Set for FEATURE_UNAVAILABLE: `notRunning` (run ./start.sh, retryable) or `notInstalled` / unset (./setup.sh). */
+  reason?: string;
 };
 
 export type TurnUi = {
@@ -55,6 +60,8 @@ export type TurnUi = {
   modelProgress: { p: number; text: string } | null;
   /** Web search waits for the user to approve or edit the query (HARNESS.md §7.4). */
   approval: { turnId: string; query: string } | null;
+  /** Live web-search progress from `status.web` events (the animated search view); null when none came. */
+  web: WebProgress | null;
 };
 
 export type ApprovalDecision = { decision: "APPROVE" } | { decision: "EDIT"; content: string };
@@ -71,7 +78,11 @@ export type TurnHandlers = {
 
 const IDLE: TurnUi = {
   phase: "idle", stage: null, stageDetail: null, retryReason: null, text: "", turnId: null, modelProgress: null, approval: null,
+  web: null,
 };
+
+/** The first answer text folds the web view away for the rest of the turn. */
+const answered = (w: WebProgress | null) => (w && !w.answered ? { ...w, answered: true } : w);
 const TERMINAL = new Set(["COMPLETED", "BLOCKED", "ABSTAINED", "CANCELLED", "EXPIRED", "FAILED"]);
 
 type Mode = "none" | "loading" | "stream" | "client" | "approval";
@@ -106,7 +117,8 @@ export function useHarnessTurn() {
     const abort = new AbortController();
     abortRef.current = abort;
     let userMessageId: string | null = req.answerOf ?? null;
-    const fail = (e: ErrorEvent & { providerError?: ProviderErrorKind }) => h.onFailure?.({ ...e, userMessageId });
+    const fail = (e: ErrorEvent & { providerError?: ProviderErrorKind; feature?: string; reason?: string }) =>
+      h.onFailure?.({ ...e, userMessageId });
     const progress = (p: number, text: string) => setUi((u) => ({ ...u, modelProgress: { p, text } }));
 
     const cancelTurn = async () => {
@@ -179,7 +191,7 @@ export function useHarnessTurn() {
           raw += r.value.text;
           visible = stripReasoning(raw);
           const shown = visible;
-          setUi((u) => ({ ...u, text: shown, retryReason: null }));
+          setUi((u) => ({ ...u, text: shown, retryReason: null, web: shown ? answered(u.web) : u.web }));
           const g = guard.check(visible);
           if (g) {
             guardReason = g.reason;
@@ -269,12 +281,17 @@ export function useHarnessTurn() {
           }
           case "status": {
             const d = data as StatusEvent;
-            setUi((u) => ({ ...u, stage: d.stage, stageDetail: d.detail ?? null }));
+            setUi((u) => ({
+              ...u,
+              stage: d.stage,
+              stageDetail: d.detail ?? null,
+              web: d.web && typeof d.web === "object" ? mergeWeb(u.web, d.web) : u.web,
+            }));
             break;
           }
           case "token": {
             const t = (data as { text: string }).text;
-            setUi((u) => ({ ...u, text: u.text + t, stage: "GENERATING", retryReason: null }));
+            setUi((u) => ({ ...u, text: u.text + t, stage: "GENERATING", retryReason: null, web: t ? answered(u.web) : u.web }));
             break;
           }
           case "retry": {
@@ -301,10 +318,12 @@ export function useHarnessTurn() {
             terminal = true;
             h.onCancelled?.();
             break;
-          case "error":
+          case "error": {
             terminal = true;
-            fail(data as ErrorEvent);
+            const ev = data as ErrorEvent;
+            fail({ ...ev, ...refusalOf(ev.details) });
             break;
+          }
           case "prepared": {
             terminal = true;
             const prep = data as PreparedEvent;
@@ -355,7 +374,9 @@ export function useHarnessTurn() {
         if (turnIdRef.current) await recover(turnIdRef.current, h, fail, true);
         else h.onCancelled?.();
       } else if (e instanceof ApiError) {
-        fail({ code: e.code, message: e.message, retryable: e.status !== 400 && e.status !== 404 });
+        const refusal = refusalOf(e.details);
+        const retryable = e.status !== 400 && e.status !== 404 && retryableRefusal(e.code, refusal.reason);
+        fail({ code: e.code, message: e.message, retryable, ...refusal });
       } else {
         await recover(turnIdRef.current, h, fail);
       }

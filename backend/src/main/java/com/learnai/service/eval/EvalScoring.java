@@ -35,10 +35,14 @@ public class EvalScoring {
 
     /** Recount, then FAILED (too many error results) or COMPLETED (every case has a result). Caller holds the row lock. */
     public void afterResult(EvalRun run) {
+        afterResult(run, suiteInfo(run.getSuite()));
+    }
+
+    /** The same with {@link #suiteInfo} read already, before the row lock (it is an AI call of up to 10 s). */
+    public void afterResult(EvalRun run, JsonNode suite) {
         List<EvalResult> all = results.findByRunIdOrderByCreatedAtAsc(run.getId());
         run.setCompletedCases(all.size());
         long errors = all.stream().filter(r -> r.getError() != null).count();
-        JsonNode suite = suiteInfo(run.getSuite());
         int maxErrors = suite.path("maxErrorResults").asInt(5);
         if (errors >= maxErrors) {
             run.setStatus(EvalRunStatus.FAILED);

@@ -7,6 +7,7 @@ from typing import Any
 from fastapi import APIRouter, Body, Depends
 from sse_starlette.sse import EventSourceResponse
 
+from app import features
 from app.api.harness import _sse
 from app.auth import require_internal_token
 from app.errors import ServiceError
@@ -20,6 +21,7 @@ async def rag_ingest(body: dict[str, Any] = Body(...)) -> EventSourceResponse:  
     for key in ("documentId", "userId", "path"):
         if not body.get(key):
             raise ServiceError("VALIDATION_ERROR", f"{key} is required.", 400)
+    await features.require("documents")  # before parsing anything: FEATURE_UNAVAILABLE without the embedding model
     return _sse(ingest(body))
 
 

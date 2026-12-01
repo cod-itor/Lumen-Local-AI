@@ -1,14 +1,17 @@
 "use client";
 
 import { motion } from "motion/react";
+import { useIsFirstMount } from "@/lib/first-mount";
+import { DUR, EASE } from "@/lib/motion";
 
-/** Re-mounts on every navigation inside the app: quick fade + rise. */
+/** Re-mounts on every navigation inside the app: quick fade + rise (not on the first page, see useIsFirstMount). */
 export default function AppTemplate({ children }: { children: React.ReactNode }) {
+  const first = useIsFirstMount();
   return (
     <motion.div
-      initial={{ opacity: 0, y: 6 }}
+      initial={first ? false : { opacity: 0, y: 6 }}
       animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+      transition={{ duration: DUR.base, ease: EASE }}
       className="h-full"
     >
       {children}

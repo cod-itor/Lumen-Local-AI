@@ -35,4 +35,10 @@ public interface TaskHandler {
 
     /** Side effects when the turn ends FAILED, EXPIRED or CANCELLED (own transaction). */
     default void onTerminal(HarnessTurn t, TurnStatus status) {}
+
+    /**
+     * Side effects when the turn is refused before it exists (503 FEATURE_UNAVAILABLE: the provider cannot answer on
+     * this computer), so no {@link #onTerminal} follows (own transaction).
+     */
+    default void onRefused(UUID userId, HarnessTurnRequest r, String errorCode) {}
 }

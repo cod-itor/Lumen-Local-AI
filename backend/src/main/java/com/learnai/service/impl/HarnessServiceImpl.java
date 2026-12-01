@@ -1,5 +1,6 @@
 package com.learnai.service.impl;
 
+import com.learnai.client.AiFeatures;
 import com.learnai.config.AppProperties;
 import com.learnai.dto.request.ApprovalRequest;
 import com.learnai.dto.request.CancelTurnRequest;
@@ -8,10 +9,12 @@ import com.learnai.dto.request.HarnessTurnRequest;
 import com.learnai.dto.response.CancelTurnResponse;
 import com.learnai.dto.response.TurnDto;
 import com.learnai.dto.response.TurnResult;
+import com.learnai.entity.Chat;
 import com.learnai.entity.HarnessTurn;
 import com.learnai.entity.ModelProvider;
 import com.learnai.entity.UserSettings;
 import com.learnai.entity.enums.ProviderKind;
+import com.learnai.entity.enums.Tab;
 import com.learnai.entity.enums.Task;
 import com.learnai.entity.enums.TurnStatus;
 import com.learnai.exception.ApiException;
@@ -24,9 +27,10 @@ import com.learnai.harness.TurnRunner;
 import com.learnai.harness.TurnStore;
 import com.learnai.harness.task.TaskHandler;
 import com.learnai.harness.task.TaskHandlers;
+import com.learnai.repository.ChatRepository;
 import com.learnai.repository.HarnessTurnRepository;
-import com.learnai.repository.ModelProviderRepository;
 import com.learnai.service.HarnessService;
+import com.learnai.service.ProviderService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -49,7 +53,9 @@ public class HarnessServiceImpl implements HarnessService {
 
     private static final long STREAM_TIMEOUT_MS = Duration.ofMinutes(15).toMillis();
 
-    private final ModelProviderRepository providers;
+    private final ProviderService providerService;
+    private final ChatRepository chats;
+    private final AiFeatures features;
     private final HarnessTurnRepository turns;
     private final TurnStore store;
     private final TurnRunner runner;
@@ -68,14 +74,23 @@ public class HarnessServiceImpl implements HarnessService {
         TaskHandler handler = r.task() == Task.MESSAGE ? null : handlers.get(r.task()).orElseThrow(() ->
                 new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "FEATURE_UNAVAILABLE",
                         "This task is not available yet."));
-        ModelProvider p = providers.findByIdAndUserId(r.providerId(), userId)
-                .orElseThrow(() -> ApiException.notFound("provider"));
-        if (p.getKind() == ProviderKind.REMOTE_URL && !props.harness().remoteUrlEnabled()) {
-            throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "FEATURE_UNAVAILABLE",
-                    "Remote model endpoints are turned off on this server.");
+        ModelProvider p;
+        try {
+            p = providerService.forTurn(userId, r.providerId());
+            if (p.getKind() == ProviderKind.REMOTE_URL && !props.harness().remoteUrlEnabled()) {
+                throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "FEATURE_UNAVAILABLE",
+                        "Remote model endpoints are turned off on this server.");
+            }
+        } catch (ApiException e) {
+            // No turn exists, so no onTerminal: a Model Test case records the refusal itself.
+            if (handler != null && "FEATURE_UNAVAILABLE".equals(e.getCode())) {
+                outcomes.onRefused(handler, userId, r, e.getCode());
+            }
+            throw e;
         }
         UserSettings s = ctx.settings(userId);
         String outLang = r.outputLanguage() != null ? r.outputLanguage().name() : s.getOutputLanguage().name();
+        if (handler == null) checkMessageFeatures(userId, r);
         TurnStore.Created created = handler == null ? store.createMessageTurn(userId, r, p, ttl(), outLang)
                 : store.createTaskTurn(userId, r, p, ttl(), handler.target(userId, r));
 
@@ -199,6 +214,23 @@ public class HarnessServiceImpl implements HarnessService {
         HarnessTurn t = turns.findByIdAndUserId(turnId, userId).orElseThrow(this::turnNotFound);
         return new TurnDto(t.getId(), t.getTask(), t.getStatus(), t.getGeneration(), t.getAttempt(), t.getErrorCode(),
                 t.getCreatedAt(), t.getExpiresAt(), t.getResultMessageId());
+    }
+
+    /**
+     * A MESSAGE that needs a feature the AI service reports off is refused before the user message is saved.
+     * While the AI service cannot be reached nothing is refused here; the turn then fails as before. A Khmer answer
+     * without translation is not refused: the AI service answers in English with a notice (it alone sees a Khmer
+     * question or "answer in Khmer" in the text). Web search on while the search service is not running is not
+     * refused either: web search is on by default, and the AI service answers such a turn as chat with a note
+     * (`webOutcome` UNAVAILABLE).
+     */
+    private void checkMessageFeatures(UUID userId, HarnessTurnRequest r) {
+        Chat chat = r.chatId() == null ? null : chats.findByIdAndUserId(r.chatId(), userId).orElse(null);
+        if (chat == null) return; // the store answers 400 / 404
+        if (chat.getTab() == Tab.DOCS) features.requireIfKnown(AiFeatures.Feature.DOCUMENTS);
+        if (chat.getTab() == Tab.CHAT && Boolean.TRUE.equals(r.webSearch())) {
+            features.requireInstalledIfKnown(AiFeatures.Feature.WEB_SEARCH);
+        }
     }
 
     private Duration ttl() {

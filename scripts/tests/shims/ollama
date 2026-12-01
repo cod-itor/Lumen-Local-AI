@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+. "$(dirname "$0")/_lib.sh"
+log_call "$@"
+case $1 in
+  --version) echo "ollama version is $(cat "$S/ollama.version" 2>/dev/null || echo 0.33.2)"; exit 0 ;;
+  serve) serve 11434 ollama ;;
+  pull) [ -f "$S/slow.pull" ] && sleep 8
+        [ -f "$S/fail.pull" ] && { echo "Error: pull model manifest: file does not exist"; exit 1; }
+        m=$2; case $m in *:*) ;; *) m=$m:latest ;; esac
+        echo "$m 2019393189" >>"$S/models"; echo success; exit 0 ;;
+esac
+exit 0

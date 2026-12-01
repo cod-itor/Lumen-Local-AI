@@ -20,8 +20,6 @@ export const evals = {
   loading: "Loading…",
   loadFailed: "Couldn't load the Model Test.",
   retry: "Retry",
-  noModels: "Add a model first in Settings → Models.",
-  addModel: "Open Your models",
   history: "Past tests",
   noHistory: "No tests yet.",
   compare: "Compare",
