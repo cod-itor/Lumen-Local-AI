@@ -172,6 +172,7 @@ function seed(): UserData {
     settings: defaultSettings(), chats: [], messages: [], projects: [], providers: [host], documents: [], jobs: [],
     imageSessions: [], images: [], paths: [], quizzes: [], evalRuns: [], turns: [],
   };
+  seedImages(u);
   const chunks = C.chunkPages([GUIDE]).map((c) => ({ id: uid(), ...c }));
   u.documents.push({
     id: uid(), filename: "Lumen-demo-guide.md", mime: "text/markdown", sizeBytes: GUIDE.length, pages: null, status: "READY",
@@ -594,7 +595,39 @@ const arOf = (img: ImageDto): AspectRatio => (["SQUARE", "PORTRAIT", "LANDSCAPE"
 const seedOf = (img: ImageDto) => (typeof img.meta.seed === "number" ? img.meta.seed : 1);
 const SIZES: Record<AspectRatio, [number, number]> = { SQUARE: [1024, 1024], PORTRAIT: [832, 1216], LANDSCAPE: [1216, 832], WIDE: [1344, 768] };
 
-on("GET", "/api/image-sessions", ({ q }, u) => json(page([...u.imageSessions].sort(byUpdated), q)));
+// Sample pictures, so Image → History has something to show (dated over the past days).
+const SAMPLE_PICTURES: { prompt: string; original: string; ar: AspectRatio; count: number; daysAgo: number }[] = [
+  { prompt: "A watercolor of Angkor Wat at sunrise, soft orange sky, lotus pond in the front", original: "angkor wat at sunrise", ar: "LANDSCAPE", count: 2, daysAgo: 1 },
+  { prompt: "A labelled diagram of a plant cell, flat illustration, pastel colors, white background", original: "plant cell diagram", ar: "SQUARE", count: 2, daysAgo: 3 },
+  { prompt: "A cozy study desk by a window at night, desk lamp, books and a cup of tea, illustration", original: "study desk at night", ar: "PORTRAIT", count: 2, daysAgo: 6 },
+];
+
+function seedImages(u: UserData) {
+  u.imageSamples = true;
+  for (const p of SAMPLE_PICTURES) {
+    const at = new Date(Date.now() - p.daysAgo * 86_400_000).toISOString();
+    const sessionId = uid();
+    const imgs = makeImages(u, sessionId, p.prompt, p.original, p.ar, p.count, "GENERATED", null).map((img, i) => ({
+      ...img,
+      createdAt: new Date(Date.parse(at) + i * 1000).toISOString(),
+    }));
+    u.images.push(...imgs);
+    u.imageSessions.push({ id: sessionId, title: p.original, coverImageId: imgs[0]?.id ?? null, createdAt: at, updatedAt: at });
+  }
+}
+
+/** Older demo accounts (made before the samples existed) get them once, if they have no pictures of their own. */
+function ensureImageSamples(u: UserData) {
+  if (u.imageSamples) return;
+  if (u.images.length === 0) seedImages(u);
+  else u.imageSamples = true;
+  save();
+}
+
+on("GET", "/api/image-sessions", ({ q }, u) => {
+  ensureImageSamples(u);
+  return json(page([...u.imageSessions].sort(byUpdated), q));
+});
 on("POST", "/api/image-sessions", ({ body }, u) => {
   const s = { id: uid(), title: str(body.title).trim().slice(0, 80) || "New image", coverImageId: null, createdAt: now(), updatedAt: now() };
   u.imageSessions.push(s);

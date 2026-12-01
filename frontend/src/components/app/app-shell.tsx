@@ -1,6 +1,7 @@
 "use client";
 
 import { SettingsModal } from "@/components/settings/settings-modal";
+import { RulesPanel } from "@/components/rules/rules-panel";
 import { motion } from "motion/react";
 import { usePathname } from "next/navigation";
 import { useEffect, useRef } from "react";
@@ -40,6 +41,8 @@ export function AppShell({ data, children }: { data: ShellData; children: React.
             <ShellLayout data={data}>{children}</ShellLayout>
             {/* Settings is a dialog over the app, never a page: opening it keeps everything behind mounted. */}
             <SettingsModal />
+            {/* The one rules panel: opened from the composer shield, Settings → Privacy and an answer's "Rules off" mark. */}
+            <RulesPanel />
           </ShellProvider>
         </ImagesProvider>
       </DocumentsProvider>

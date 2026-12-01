@@ -39,6 +39,8 @@ export type UserData = {
   quizzes: DemoQuiz[];
   evalRuns: DemoEvalRun[];
   turns: TurnDto[];
+  /** Sample pictures for Image → History were added (older demo accounts get them once). */
+  imageSamples?: boolean;
 };
 
 type Account = { user: UserDto; password: string };

@@ -2,6 +2,7 @@
 
 import { AnimatePresence, motion } from "motion/react";
 import Image from "next/image";
+import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { Composer } from "@/components/app/composer";
@@ -34,6 +35,7 @@ import type {
   PageResponse,
 } from "@/types/api";
 import { riseItem } from "../motion";
+import { ImageHistory } from "./image-history";
 import { DUR, EASE } from "@/lib/motion";
 
 const RATIOS: AspectRatio[] = ["SQUARE", "PORTRAIT", "LANDSCAPE", "WIDE"];
@@ -57,7 +59,54 @@ export function ImageStudio() {
   );
 }
 
+/** Create (the studio) | History (every picture made before), as two views of one page: `?view=history`. */
+function ViewSwitch({ history }: { history: boolean }) {
+  const m = useMessages().app.image.history;
+  const items = [
+    { id: "create", href: "/image", label: m.createTab, on: !history },
+    { id: "history", href: "/image?view=history", label: m.tab, on: history },
+  ];
+  return (
+    <nav aria-label={m.views} className="flex shrink-0 justify-center pt-2 pb-1">
+      <div className="flex rounded-full bg-foreground/[0.05] p-[3px]">
+        {items.map((it) => (
+          <Link
+            key={it.id}
+            href={it.href}
+            aria-current={it.on ? "page" : undefined}
+            className={cn(
+              "relative rounded-full px-4 py-[6px] text-[13px] font-medium outline-none transition-colors",
+              "focus-visible:ring-2 focus-visible:ring-ring",
+              it.on ? "text-foreground" : "text-muted-foreground hover:text-foreground",
+            )}
+          >
+            {it.on && (
+              <motion.span
+                layoutId="image-view-pill"
+                transition={{ duration: DUR.base, ease: EASE }}
+                className="absolute inset-0 rounded-full bg-background shadow-soft ring-1 ring-foreground/5"
+              />
+            )}
+            <span className="relative">{it.label}</span>
+          </Link>
+        ))}
+      </div>
+    </nav>
+  );
+}
+
 function StudioRoute() {
+  const params = useSearchParams();
+  const history = params.get("view") === "history" && !params.get("s");
+  return (
+    <div className="flex h-full flex-col">
+      <ViewSwitch history={history} />
+      <div className="min-h-0 flex-1">{history ? <ImageHistory /> : <CreateRoute />}</div>
+    </div>
+  );
+}
+
+function CreateRoute() {
   const s = useSearchParams().get("s");
   // A session the studio just created changes the URL without remounting (its flow keeps running).
   const [view, setView] = useState({ s, key: 0, adopted: null as string | null });
