@@ -17,14 +17,14 @@ export function Features({ features }: { features: LandingContent["features"] })
           </p>
         </Reveal>
 
-        <div className="grid w-full grid-cols-1 gap-5 pt-[30px] sm:grid-cols-2 lg:grid-cols-4">
+        <div className="grid w-full grid-cols-1 gap-5 pt-[30px] sm:grid-cols-2 lg:grid-cols-3">
           {features.items.map((f, i) => (
-            <Reveal key={f.id} delay={i * 0.06}>
+            <Reveal key={f.id} delay={i * 0.06} className="h-full">
               <LiftCard className="h-full">
-                <SpotlightCard className="rounded-2xl">
+                <SpotlightCard className="h-full rounded-2xl">
                 <Link
                   href={f.href}
-                  className="glass flex h-full flex-col items-start gap-[14px] rounded-2xl px-[26px] py-7 transition-shadow hover:shadow-device lg:h-[308.8px]"
+                  className="glass flex h-full flex-col items-start gap-[14px] rounded-2xl px-[26px] py-7 transition-shadow hover:shadow-device"
                 >
                   <span className="bg-tint-gradient flex size-[52px] items-center justify-center rounded-lg border-[1.5px] border-border-glass text-foreground">
                     <Icon name={f.icon} size={22} />

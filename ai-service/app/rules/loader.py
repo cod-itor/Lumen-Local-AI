@@ -218,7 +218,7 @@ def _compile_all(harness: dict[str, Any], guard: dict[str, Any], errors: list[st
     style = harness.get("style") or {}
     _compile(p, "style.sourceNarration", style.get("sourceNarration") or [], errors)
     _compile(p, "style.sourceTalkSentences", style.get("sourceTalkSentences") or [], errors)
-    for key in ("sourceLabelLead", "referenceListHeader"):
+    for key in ("sourceLabelLead", "referenceListHeader", "reportedDateIntro"):
         _compile(p, f"style.{key}", [style[key]] if style.get(key) else [], errors)
     for intent, srcs in (harness.get("router", {}).get("intents") or {}).items():
         _compile(p, f"router.{intent}", srcs, errors)
@@ -233,6 +233,9 @@ def _compile_all(harness: dict[str, Any], guard: dict[str, Any], errors: list[st
     )
     _compile(p, "web.skip.secondQuestion", skip.get("secondQuestionPatterns") or [], errors)
     _compile(p, "web.skip.datetimeNow", skip.get("datetimeNowPatterns") or [], errors)
+    wiki = (harness.get("web") or {}).get("wikipedia") or {}
+    _compile(p, "web.wikipedia.patterns", wiki.get("patterns") or [], errors)
+    _compile(p, "web.wikipedia.queryStrip", wiki.get("queryStrip") or [], errors)
     search = (harness.get("web") or {}).get("search") or {}
     for key in (
         "ignore",
@@ -377,6 +380,64 @@ def _check_catalog(catalog: dict[str, Any], guardrails: dict[str, Any], errors: 
         errors.append(f"catalog.yaml: {rid} is always locked by the code and needs a reason under `locked`")
 
 
+def _check_web(harness: dict[str, Any], errors: list[str]) -> None:
+    """web.engines: an engine order for EN and KM, numeric limits; web.wikipedia: a client name that carries no contact
+    detail (no address, link or account: nothing personal goes to an outside service)."""
+    web = harness.get("web") or {}
+    eng = web.get("engines") or {}
+    order = eng.get("order") or {}
+    for lang in ("EN", "KM"):
+        names = order.get(lang)
+        if not (isinstance(names, list) and names and all(isinstance(n, str) and n for n in names)):
+            errors.append(f"harness.yaml: web.engines.order.{lang} must be a non-empty list of engine names")
+    for key in ("perMinute", "perHour"):
+        for name, v in (eng.get(key) or {}).items():
+            if not (isinstance(v, int) and v > 0):
+                errors.append(f"harness.yaml: web.engines.{key}.{name} must be a positive whole number")
+    b = eng.get("backoffMinutes") or {}
+    if not (0 < float(b.get("first") or 0) <= float(b.get("max") or 0)):
+        errors.append("harness.yaml: web.engines.backoffMinutes needs 0 < first <= max")
+    for where, ua in (
+        ("web.fetchUserAgent", web.get("fetchUserAgent")),
+        ("web.wikipedia.userAgent", (web.get("wikipedia") or {}).get("userAgent")),
+    ):
+        if not ua or re.search(r"@|https?:|www\.|\.(com|org|net|io|dev)\b", str(ua)):
+            errors.append(f"harness.yaml: {where} must name the client with no address, link or account")
+    for lang, names in (eng.get("orderCurrent") or {}).items():
+        if not (isinstance(names, list) and names and all(isinstance(n, str) and n for n in names)):
+            errors.append(f"harness.yaml: web.engines.orderCurrent.{lang} must be a non-empty list of engine names")
+    fresh = web.get("freshness") or {}
+    bad_ranges = [x for x in fresh.get("timeRanges") or [] if x not in ("day", "week", "month", "year")]
+    if bad_ranges:
+        errors.append(f"harness.yaml: web.freshness.timeRanges takes day, week, month or year, not {bad_ranges}")
+    lead = fresh.get("staleLead")
+    if lead is not None and not (isinstance(lead, dict) and lead.get("EN") and "{year}" in str(lead.get("EN"))):
+        errors.append("harness.yaml: web.freshness.staleLead needs an EN text with {year}")
+    lang_cfg = harness.get("language") or {}
+    for km, forms in (lang_cfg.get("khmerNames") or {}).items():
+        if not (
+            isinstance(km, str)
+            and re.search(r"[ក-៿]", km)
+            and isinstance(forms, list)
+            and forms
+            and all(isinstance(f, str) and f.strip() for f in forms)
+        ):
+            errors.append(f"harness.yaml: language.khmerNames.{km} needs a Khmer name and a list of English forms")
+    for i, t in enumerate(lang_cfg.get("translationTerms") or []):
+        try:
+            ok = isinstance(t, dict) and re.compile(str(t.get("pattern") or "")).groups >= 1
+        except re.error:
+            ok = False
+        texts = [v for k, v in (t.items() if isinstance(t, dict) else []) if k != "pattern"]
+        if not ok or not texts or not all("{n}" in str(v) for v in texts):
+            errors.append(
+                f"harness.yaml: language.translationTerms[{i}] needs a pattern with a group and texts with {{n}}"
+            )
+    for key, v in (lang_cfg.get("lossyPivot") or {}).items():
+        if not (isinstance(v, int) and v > 0):
+            errors.append(f"harness.yaml: language.lossyPivot.{key} must be a positive whole number")
+
+
 def rules_version(rules_dir: Path) -> str:
     h = hashlib.sha256()
     for p in sorted(x for x in rules_dir.rglob("*") if x.is_file() and not x.name.startswith(".")):
@@ -451,6 +512,7 @@ def load_rules(rules_dir: Path, app_name: str = "Lumen") -> Rules:
                 errors.append(f"modes/{mode.id}.md: system message is ~{tokens} tokens (max {MAX_SYSTEM_TOKENS})")
 
     _check_catalog(catalog, guardrails, errors)
+    _check_web(harness, errors)
     if errors:
         raise RulesInvalid(errors)
     return Rules(

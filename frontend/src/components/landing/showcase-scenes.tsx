@@ -1,23 +1,24 @@
 "use client";
 
-import { animate, AnimatePresence, motion, useMotionValue, useReducedMotion, useTransform } from "motion/react";
-import Image from "next/image";
+import { animate, AnimatePresence, motion, useMotionValue, useTransform } from "motion/react";
+import { ChevronRight, Globe, Lock, ShieldCheck, X } from "lucide-react";
 import { useEffect, useMemo, type ReactNode } from "react";
 import { Icon } from "@/components/icon";
 import { cn } from "@/lib/utils";
-import type { LandingPreview, LandingShowcase, ShowcaseScene } from "@/types/landing";
+import type { LandingPreview, LandingShowcase, LandingSource, ShowcaseScene } from "@/types/landing";
 import { EASE } from "./motion";
-import { graphemes } from "./typewriter";
+import { graphemes, useReducedAfterHydration } from "./typewriter";
 
 /** Scaled-down glass (Figma app preview is the app at 0.8×). */
 export const miniGlass =
   "border-[0.96px] border-border-glass bg-[linear-gradient(170deg,var(--glass-from),var(--glass-to)_83%)] shadow-soft backdrop-blur-[var(--mini-glass-blur,calc(var(--glass-blur)*0.8))]";
 
-const faviconTone = {
+const faviconTone: Record<LandingSource["tone"], string> = {
   muted: "bg-muted-foreground",
   teal: "bg-teal",
   yellow: "bg-yellow",
-} as const;
+  blue: "bg-brand-blue-strong",
+};
 
 const MS_PER_CHAR = 22;
 /** Shared opening of every scene: type → click send → user bubble + thinking. Kept quick. */
@@ -25,11 +26,14 @@ const SEND_MS = 650;
 const THINK_MS = 850;
 /** Then each scene reveals its answer in a few beats (ms per beat). */
 const BEATS: Record<ShowcaseScene["id"], number[]> = {
-  chat: [1900, 2000, 1500],
-  learn: [1700, 1900, 1500],
-  image: [1900, 1500, 2000],
+  chat: [2400, 2000, 1800],
   docs: [1700, 2000, 1700, 1800],
+  // Rules: answer · pointer travels to the shield, the panel opens · pointer travels to a switch, it flips off.
+  rules: [1900, 2300, 2300],
+  learn: [1700, 1900, 1500],
 };
+/** Rules scene: when the pointer's click lands after it starts travelling (matches its "travel" move). */
+const CLICK_LANDS = 1.35;
 /** Streaming speed of answer text (ms per word/segment). */
 const MS_PER_WORD = 34;
 
@@ -120,6 +124,9 @@ function Beat({
   );
 }
 
+/** Side panel inside the window (sources, document viewer, rules), the size of the app's 440 px sheet at 0.8×. */
+const sidePanel = cn(miniGlass, "absolute top-[8px] left-[528px] flex h-[528px] w-[352px] flex-col overflow-hidden rounded-[18px]");
+
 export function SceneView({
   scene,
   preview,
@@ -131,17 +138,20 @@ export function SceneView({
   showcase: LandingShowcase;
   step: number;
 }) {
-  const reduce = useReducedMotion() ?? false;
+  const reduce = useReducedAfterHydration();
   // Beats of the answer: -1 while still sending/thinking.
   const beat = step - 3;
   const docs = scene.id === "docs";
+  const rules = scene.id === "rules";
+  // Every scene but the learning path opens a side panel, so its conversation sits on the left.
+  const narrow = scene.id !== "learn";
 
   return (
     <>
       <div className="absolute top-16 left-[243.2px] h-[545.28px] w-[896px] overflow-hidden">
         <div
           data-focus="column"
-          className={cn("absolute top-[9.6px] flex flex-col gap-[16px]", docs ? "left-6 w-[480px]" : "left-40 w-[576px]")}
+          className={cn("absolute top-[9.6px] flex flex-col gap-[16px]", narrow ? "left-6 w-[480px]" : "left-40 w-[576px]")}
         >
           <Beat show={step >= 2} className="flex justify-end" focus="thread">
             <div className="max-w-[440px] rounded-[17.6px] bg-secondary px-[14.4px] py-[8.8px] text-[12px] leading-[17.6px] text-foreground">
@@ -174,10 +184,12 @@ export function SceneView({
 
           {scene.id === "chat" && <ChatAnswer p={preview} beat={beat} />}
           {scene.id === "learn" && <LearnAnswer s={showcase} beat={beat} />}
-          {scene.id === "image" && <ImageAnswer s={showcase} beat={beat} />}
+          {rules && <RulesAnswer s={showcase} beat={beat} />}
           {docs && <DocsAnswer s={showcase} beat={beat} />}
         </div>
+        {scene.id === "chat" && <SourcesPanel p={preview} beat={beat} />}
         {docs && <DocViewer s={showcase} beat={beat} />}
+        {rules && <RulesPanelMini s={showcase} beat={beat} />}
       </div>
 
       <Composer
@@ -185,7 +197,9 @@ export function SceneView({
         prompt={scene.prompt}
         step={step}
         reduce={reduce}
-        chip={docs ? { icon: "doc-book-sm", label: showcase.docs.usingLabel } : { icon: "globe", label: preview.search }}
+        chip={docs ? { icon: "doc-book-sm", label: showcase.docs.usingLabel } : null}
+        shieldOpen={rules && beat >= 1}
+        rulesOff={rules && beat >= 2}
       />
     </>
   );
@@ -197,12 +211,18 @@ function Composer({
   step,
   reduce,
   chip,
+  shieldOpen,
+  rulesOff,
 }: {
   p: LandingPreview;
   prompt: string;
   step: number;
   reduce: boolean;
-  chip: { icon: string; label: string };
+  chip: { icon: string; label: string } | null;
+  /** The rules panel is open (the pointer clicked the shield). */
+  shieldOpen: boolean;
+  /** A rule is off: the shield shows its orange dot, like the app's. */
+  rulesOff: boolean;
 }) {
   return (
     <>
@@ -234,10 +254,35 @@ function Composer({
           <span className="flex size-[27.2px] items-center justify-center text-icon">
             <Icon name="plus" size={14.4} />
           </span>
-          <span className="bg-primary-fill flex items-center gap-[4.8px] rounded-full px-[9.6px] py-[5.6px] text-[10px] font-medium">
-            <Icon name={chip.icon} size={11.2} />
-            {chip.label}
-          </span>
+          <motion.span
+            data-focus="r-shield"
+            title={p.rulesButton}
+            className={cn(
+              "relative flex size-[27.2px] items-center justify-center rounded-full text-icon transition-colors duration-300",
+              shieldOpen && "bg-foreground/8 text-foreground",
+            )}
+            animate={shieldOpen && !reduce ? { scale: [1, 1, 0.84, 1.06, 1] } : { scale: 1 }}
+            transition={{ duration: 0.5, times: [0, 0.6, 0.75, 0.9, 1], delay: shieldOpen ? CLICK_LANDS - 0.3 : 0 }}
+          >
+            <ShieldCheck aria-hidden className="size-[14.4px]" strokeWidth={1.8} />
+            <AnimatePresence initial={false}>
+              {rulesOff && (
+                <motion.span
+                  aria-hidden
+                  initial={{ opacity: 0, scale: 0.4 }}
+                  animate={{ opacity: 1, scale: 1 }}
+                  transition={{ duration: 0.25, delay: CLICK_LANDS + 0.15 }}
+                  className="absolute top-[3px] right-[3px] size-[6.4px] rounded-full bg-orange-foreground ring-[1.6px] ring-card dark:bg-brand-orange"
+                />
+              )}
+            </AnimatePresence>
+          </motion.span>
+          {chip && (
+            <span className="bg-primary-fill flex items-center gap-[4.8px] rounded-full px-[9.6px] py-[5.6px] text-[10px] font-medium">
+              <Icon name={chip.icon} size={11.2} />
+              {chip.label}
+            </span>
+          )}
           <span className="flex-1" />
           <span className="flex size-[27.2px] items-center justify-center text-icon">
             <Icon name="mic" size={13.6} />
@@ -266,57 +311,115 @@ function Composer({
   );
 }
 
-/** Source names cited in the chat answer, in order. */
-function sourceNames(m: LandingPreview["message"]): string[] {
-  const names = [m.intro.source, ...m.bullets.map((b) => b.source).filter((x): x is string => !!x)];
-  return Array.from(new Set(names));
+/* ── Chat: live web search, then the answer with its sources ──────────── */
+
+/** Inline citation number, like the app's `[n]` chips. */
+function Cite({ n }: { n: number }) {
+  return (
+    <span className="ml-[2px] inline-flex h-[14px] min-w-[14px] translate-y-[-1px] items-center justify-center rounded-full bg-foreground/8 px-[4px] align-middle text-[8.4px] leading-none font-semibold text-muted-foreground">
+      {n}
+    </span>
+  );
 }
 
-/* ── Chat ─────────────────────────────────────────────────────────────── */
+function Favicon({ site, tone }: { site: string; tone: LandingSource["tone"] }) {
+  return (
+    <span
+      className={cn(
+        "flex size-[14px] shrink-0 items-center justify-center rounded-full text-[7px] font-bold text-white uppercase",
+        faviconTone[tone],
+      )}
+    >
+      {site.replace(/^en\./, "")[0]}
+    </span>
+  );
+}
 
-function Cite({ children }: { children: string }) {
-  return <span className="text-[9.6px] font-medium text-subtle">{children}</span>;
+const RESULT_TONES: LandingSource["tone"][] = ["muted", "teal", "yellow", "muted", "blue"];
+
+/**
+ * The app's live search view, made small: the query, then each result as it is read or skipped. It folds into one
+ * line ("Searched 4 sites") when the answer starts, as in the app.
+ */
+function SearchView({ m, open }: { m: LandingPreview["message"]; open: boolean }) {
+  const s = m.search;
+  return (
+    <div data-focus="c-search" className="w-full">
+      <AnimatePresence initial={false} mode="wait">
+        {open ? (
+          <motion.div
+            key="browser"
+            initial={{ opacity: 0, y: 8 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -6, transition: { duration: 0.2 } }}
+            transition={{ duration: 0.3, ease: EASE }}
+            className={cn(miniGlass, "flex w-full flex-col overflow-hidden rounded-[14px]")}
+          >
+            <div className="flex items-center gap-[6px] border-b-[0.8px] border-foreground/8 px-[11px] py-[8px] text-muted-foreground">
+              <Globe aria-hidden className="size-[11.2px] shrink-0" strokeWidth={2} />
+              <span className="truncate text-[10.4px]">{s.label.replace("{query}", s.query)}</span>
+            </div>
+            <ul className="flex flex-col px-[6px] py-[5px]">
+              {s.results.map((r, i) => (
+                <motion.li
+                  key={r.site + r.title}
+                  initial={{ opacity: 0, x: -6 }}
+                  animate={{ opacity: 1, x: 0 }}
+                  transition={{ duration: 0.25, ease: EASE, delay: 0.15 + i * 0.3 }}
+                  className="flex items-center gap-[7px] rounded-[8px] px-[5px] py-[5px]"
+                >
+                  <Favicon site={r.site} tone={RESULT_TONES[i % RESULT_TONES.length]} />
+                  <span className="flex min-w-0 flex-1 flex-col">
+                    <span className="truncate text-[10.4px] font-medium text-foreground">{r.title}</span>
+                    <span className="truncate text-[8.8px] text-subtle">{r.site}</span>
+                  </span>
+                  <motion.span
+                    initial={{ opacity: 0 }}
+                    animate={{ opacity: 1 }}
+                    transition={{ duration: 0.2, delay: 0.45 + i * 0.3 }}
+                    className={cn(
+                      "shrink-0 rounded-full px-[7px] py-[2px] text-[8.8px] font-medium",
+                      r.read ? "bg-success/14 text-success-foreground" : "bg-foreground/7 text-muted-foreground",
+                    )}
+                  >
+                    {r.read ? s.read : s.skipped}
+                  </motion.span>
+                </motion.li>
+              ))}
+            </ul>
+          </motion.div>
+        ) : (
+          <motion.div
+            key="trace"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            transition={{ duration: 0.25 }}
+            className="flex items-center gap-[4.8px] text-subtle"
+          >
+            <Globe aria-hidden className="size-[11.2px]" strokeWidth={2} />
+            <span className="text-[10.4px]">{m.searchTrace}</span>
+            <ChevronRight aria-hidden className="size-[10px]" />
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </div>
+  );
 }
 
 function ChatAnswer({ p, beat }: { p: LandingPreview; beat: number }) {
   const m = p.message;
   return (
     <div className="flex flex-col items-start gap-[11.2px] text-foreground">
-      <Beat show={beat >= 0} className="flex flex-col gap-[11.2px]" focus="c-intro">
-        <div className="flex items-center gap-[4.8px] text-subtle">
-          <Icon name="globe" size={11.2} />
-          <span className="text-[10.4px]">{m.searchTrace}</span>
-        </div>
-        {/* Sources found first, then the answer streams in. */}
-        <div className="flex flex-wrap gap-[6px]">
-          {sourceNames(m).map((name, i) => (
-            <motion.span
-              key={name}
-              initial={{ opacity: 0, y: 6, scale: 0.95 }}
-              animate={{ opacity: 1, y: 0, scale: 1 }}
-              transition={{ duration: 0.35, ease: EASE, delay: 0.1 + i * 0.14 }}
-              className={cn(miniGlass, "flex items-center gap-[5px] rounded-full py-[3.5px] pr-[9px] pl-[4px] text-[9.6px] font-medium")}
-            >
-              <span
-                className={cn(
-                  "flex size-[13px] items-center justify-center rounded-full text-[6.8px] font-bold text-white",
-                  faviconTone[m.sources[i % m.sources.length].tone],
-                )}
-              >
-                {name[0]}
-              </span>
-              {name}
-            </motion.span>
-          ))}
-        </div>
+      {beat >= 0 && <SearchView m={m} open={beat === 0} />}
+      <Beat show={beat >= 1} className="flex flex-col gap-[11.2px]" focus="c-intro">
         <p className="text-[12.4px] leading-[20.8px]">
-          <Stream text={m.intro.text} delay={650} />{" "}
-          <motion.span initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ delay: 1.4 }}>
-            <Cite>{m.intro.source}</Cite>
+          <Stream text={m.intro.text} delay={250} />
+          <motion.span initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ delay: 1.2 }}>
+            <Cite n={m.intro.cite} />
           </motion.span>
         </p>
       </Beat>
-      {beat >= 1 && (
+      {beat >= 2 && (
         <ul data-focus="c-bullets" className="list-disc pl-[18.6px] text-[12.4px] leading-[20.8px]">
           {m.bullets.map((b, i) => (
             <motion.li
@@ -326,55 +429,68 @@ function ChatAnswer({ p, beat }: { p: LandingPreview; beat: number }) {
               transition={{ duration: 0.28, ease: EASE, delay: i * 0.52 }}
             >
               <span className="font-semibold">{b.title}</span> <Stream text={b.text} delay={i * 520} perWord={30} />
-              {b.source && (
-                <>
-                  {" "}
-                  <Cite>{b.source}</Cite>
-                </>
-              )}
+              {b.cite && <Cite n={b.cite} />}
             </motion.li>
           ))}
         </ul>
       )}
-      <Beat show={beat >= 2} className="w-full" focus="c-code">
-        <div className="flex w-full flex-col rounded-[11.2px] border-[0.8px] border-foreground/6 bg-foreground/5">
-          <div className="flex items-center justify-between px-[9.6px] py-[5.6px] text-muted-foreground">
-            <span className="text-[9.6px]">{m.code.label}</span>
-            <Icon name="landing-copy" size={11.2} className="text-icon" />
-          </div>
-          <div className="px-[12.8px] py-[9.6px] font-mono text-[10.8px] leading-[17.6px]">{m.code.content}</div>
-        </div>
-      </Beat>
-      <Beat show={beat >= 3} className="flex flex-col items-start gap-[11.2px]">
-        <p className="text-[12.4px] leading-[20.8px]">
-          <Stream text={m.followUp} />
-        </p>
-        <div className={cn(miniGlass, "flex items-center gap-[6.4px] rounded-full py-[4.8px] pr-[9.6px] pl-[6.4px]")}>
-          <div className="flex">
-            {m.sources.map((s, i) => (
-              <span
-                key={s.letter}
-                className={cn(
-                  "flex size-4 items-center justify-center rounded-full border-[1.6px] border-card text-[7.2px] font-bold text-white",
-                  faviconTone[s.tone],
-                  i < m.sources.length - 1 && "-mr-1",
-                )}
-              >
-                {s.letter}
-              </span>
-            ))}
-          </div>
-          <span className="text-[10px] font-medium">{m.sourcesLabel}</span>
-        </div>
-        <div className="flex items-center gap-[1.6px] text-icon">
-          {["landing-copy", "landing-tup", "landing-tdown", "landing-refresh", "landing-lang"].map((i) => (
-            <span key={i} className="flex size-6 items-center justify-center">
-              <Icon name={i} size={12} />
-            </span>
-          ))}
-        </div>
+      <Beat show={beat >= 3} className="flex items-center gap-[1.6px] text-icon">
+        {["landing-copy", "landing-tup", "landing-tdown", "landing-refresh", "landing-lang"].map((i) => (
+          <span key={i} className="flex size-6 items-center justify-center">
+            <Icon name={i} size={12} />
+          </span>
+        ))}
       </Beat>
     </div>
+  );
+}
+
+/** The app's sources side panel: what left the computer, then each source with its number. */
+function SourcesPanel({ p, beat }: { p: LandingPreview; beat: number }) {
+  const m = p.message;
+  return (
+    <AnimatePresence initial={false}>
+      {beat >= 1 && (
+        <motion.div
+          initial={{ opacity: 0, x: 40 }}
+          animate={{ opacity: 1, x: 0 }}
+          transition={{ duration: 0.38, ease: EASE, delay: 0.2 }}
+          data-focus="c-sources"
+          className={sidePanel}
+        >
+          <div className="flex items-center gap-2 border-b-[0.8px] border-foreground/8 px-[14px] py-[11px]">
+            <span className="flex-1 text-[12px] font-semibold text-foreground">{m.sourcesTitle}</span>
+            <X aria-hidden className="size-[12px] text-icon" />
+          </div>
+          <div className="flex flex-col gap-[10px] px-[12px] py-[12px]">
+            <p className="flex items-start gap-[6px] rounded-[10px] bg-foreground/5 px-[9px] py-[7px] text-[9.6px] leading-[14px] text-muted-foreground">
+              <Lock aria-hidden className="mt-[1.5px] size-[10px] shrink-0" strokeWidth={2} />
+              {m.sourcesPrivacy.replace("{query}", m.search.query)}
+            </p>
+            {m.sources.map((s, i) => (
+              <motion.div
+                key={s.site}
+                initial={{ opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.3, ease: EASE, delay: 0.45 + i * 0.12 }}
+                className="flex items-start gap-[8px] rounded-[12px] border-[0.8px] border-foreground/8 px-[10px] py-[9px]"
+              >
+                <span className="flex h-[16px] min-w-[16px] items-center justify-center rounded-full bg-foreground/8 text-[9px] font-semibold text-muted-foreground">
+                  {i + 1}
+                </span>
+                <span className="flex min-w-0 flex-1 flex-col gap-[3px]">
+                  <span className="flex items-center gap-[5px]">
+                    <Favicon site={s.site} tone={s.tone} />
+                    <span className="truncate text-[9.6px] text-subtle">{s.site}</span>
+                  </span>
+                  <span className="truncate text-[11px] font-medium text-foreground">{s.title}</span>
+                </span>
+              </motion.div>
+            ))}
+          </div>
+        </motion.div>
+      )}
+    </AnimatePresence>
   );
 }
 
@@ -486,87 +602,176 @@ function LearnAnswer({ s, beat }: { s: LandingShowcase; beat: number }) {
   );
 }
 
-/* ── Image generation ─────────────────────────────────────────────────── */
+/* ── Rules ────────────────────────────────────────────────────────────── */
 
-function Percent({ ms }: { ms: number }) {
-  const v = useMotionValue(0);
-  const text = useTransform(v, (n) => `${Math.round(n)}%`);
-  useEffect(() => {
-    const a = animate(v, 100, { duration: ms / 1000, ease: [0.3, 0.6, 0.4, 1] });
-    return () => a.stop();
-  }, [v, ms]);
-  return <motion.span className="tabular-nums">{text}</motion.span>;
+function RulesAnswer({ s, beat }: { s: LandingShowcase; beat: number }) {
+  const r = s.rules;
+  return (
+    <div className="flex flex-col items-start gap-[11px] text-foreground">
+      {beat >= 0 && (
+        <ul data-focus="r-bullets" className="list-disc pl-[18.6px] text-[12.4px] leading-[20.8px]">
+          {r.bullets.map((b, i) => (
+            <motion.li
+              key={b.title}
+              initial={{ opacity: 0, x: -8 }}
+              animate={{ opacity: 1, x: 0 }}
+              transition={{ duration: 0.28, ease: EASE, delay: i * 0.5 }}
+            >
+              <span className="font-semibold">{b.title}</span> <Stream text={b.text} delay={i * 500} perWord={28} />
+            </motion.li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
 }
 
-function ImageAnswer({ s, beat }: { s: LandingShowcase; beat: number }) {
-  const im = s.image;
-  const approved = beat >= 1;
-  const generating = beat === 2;
-  const done = beat >= 3;
+/** Small copy of the app's switch: 44 × 24 at 0.8×, primary when on. */
+function MiniSwitch({ on, delay = 0, focus }: { on: boolean; delay?: number; focus?: string }) {
   return (
-    <div className="flex flex-col gap-[12px] text-foreground">
-      <Beat show={beat >= 0} focus="i-prompt">
-        <div className={cn(miniGlass, "flex flex-col gap-[9px] rounded-[16px] px-[14px] py-[12px]")}>
-          <div className="flex items-center gap-[6px] text-brand-blue-strong">
-            <Icon name="img-sparkles" size={12} />
-            <span className="text-[9.6px] font-semibold tracking-[0.4px] uppercase">{im.improvedLabel}</span>
-          </div>
-          <p className="min-h-[36px] text-[11.6px] leading-[18px] text-foreground-secondary">
-            <Stream text={im.improvedPrompt} delay={200} perWord={28} />
-          </p>
-          <div className="flex items-center gap-[6px]">
-            <motion.span
-              data-focus="i-approve"
-              animate={approved && !done ? { scale: [1, 0.9, 1.04, 1] } : { scale: 1 }}
-              transition={{ duration: 0.26 }}
-              className={cn(
-                "bg-primary-fill flex items-center gap-1 rounded-full px-[12px] py-[6px] text-[10.4px] font-medium transition-opacity",
-                approved && "opacity-60",
-              )}
-            >
-              <Icon name="img-check" size={11} />
-              {im.approve}
-            </motion.span>
-            <span className="rounded-full px-[10px] py-[6px] text-[10.4px] text-muted-foreground">{im.edit}</span>
-          </div>
-        </div>
-      </Beat>
+    <span
+      data-focus={focus}
+      className={cn(
+        "relative inline-flex h-[17px] w-[30px] shrink-0 items-center rounded-full transition-colors duration-200",
+        on ? "bg-primary" : "bg-foreground/22 inset-ring-[1.2px] inset-ring-foreground/45 dark:inset-ring-0",
+      )}
+      style={{ transitionDelay: `${delay}s` }}
+    >
+      <motion.span
+        className="absolute top-[2px] left-[2px] size-[13px] rounded-full bg-white shadow-[0_1px_2px_rgb(0_0_0/0.25)]"
+        initial={false}
+        animate={{ x: on ? 13 : 0 }}
+        transition={{ duration: 0.2, ease: EASE, delay }}
+      />
+    </span>
+  );
+}
 
-      <Beat show={approved} className="flex flex-col gap-[8px]">
-        <div className="flex items-center gap-[6px] text-[10.4px] text-subtle">
-          <Icon name="img-images" size={11.2} />
-          {done ? im.doneLabel : (
-            <span>
-              {im.generating} · {generating ? <Percent ms={BEATS.image[2]} /> : "0%"}
-            </span>
-          )}
-        </div>
-        <div data-focus="i-grid" className="grid grid-cols-4 gap-[10px]">
-          {im.images.map((src, i) => (
-            <div key={src} className="relative aspect-square overflow-hidden rounded-[12px] bg-foreground/6">
-              {!done && (
-                <motion.span
-                  aria-hidden
-                  className="absolute inset-y-0 left-0 w-full bg-[linear-gradient(100deg,transparent_20%,var(--glass-from)_50%,transparent_80%)] opacity-70"
-                  animate={{ x: ["-100%", "100%"] }}
-                  transition={{ duration: 1, repeat: Infinity, ease: "linear", delay: i * 0.12 }}
-                />
-              )}
-              {done && (
-                <motion.div
-                  className="absolute inset-0"
-                  initial={{ opacity: 0, scale: 1.08 }}
-                  animate={{ opacity: 1, scale: 1 }}
-                  transition={{ duration: 0.45, ease: EASE, delay: i * 0.09 }}
-                >
-                  <Image src={src} alt="" fill sizes="140px" className="object-cover" />
-                </motion.div>
-              )}
-            </div>
-          ))}
-        </div>
-      </Beat>
+function RuleLine({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <div className="flex items-center gap-[10px] px-[12px] py-[8px]">
+      <span className="min-w-0 flex-1 truncate text-[11px] font-medium text-foreground">{title}</span>
+      {children}
     </div>
+  );
+}
+
+function GroupHead({ title, extra, open = true }: { title: string; extra?: ReactNode; open?: boolean }) {
+  return (
+    <div className="flex items-center gap-[6px] px-[12px] pt-[10px] pb-[4px]">
+      <ChevronRight aria-hidden className={cn("size-[11px] text-icon", open && "rotate-90")} />
+      <span className="flex-1 text-[10px] font-semibold tracking-[0.3px] text-muted-foreground uppercase">{title}</span>
+      {extra}
+    </div>
+  );
+}
+
+/**
+ * The app's rules panel, made small: web search pinned on top, then the groups. The pointer opens it from the
+ * composer's shield and switches "Follow the format you ask for" off; the banner then says a rule is off.
+ */
+function RulesPanelMini({ s, beat }: { s: LandingShowcase; beat: number }) {
+  const r = s.rules;
+  const off = beat >= 2;
+  const flip = CLICK_LANDS + 0.05;
+  return (
+    <AnimatePresence initial={false}>
+      {beat >= 1 && (
+        <motion.div
+          initial={{ opacity: 0, x: 40 }}
+          animate={{ opacity: 1, x: 0 }}
+          transition={{ duration: 0.36, ease: EASE, delay: CLICK_LANDS }}
+          data-focus="r-panel"
+          className={sidePanel}
+        >
+          <div className="flex items-center gap-[8px] border-b-[0.8px] border-foreground/8 px-[14px] py-[11px]">
+            <span className="flex size-[24px] items-center justify-center rounded-[7px] bg-foreground/8 text-foreground">
+              <ShieldCheck aria-hidden className="size-[13px]" strokeWidth={1.9} />
+            </span>
+            <span className="flex min-w-0 flex-1 flex-col">
+              <span className="text-[12px] font-semibold text-foreground">{r.panelTitle}</span>
+              <span className="truncate text-[9.2px] text-muted-foreground">{r.panelIntro}</span>
+            </span>
+            <X aria-hidden className="size-[12px] text-icon" />
+          </div>
+
+          <div className="flex flex-col gap-[8px] px-[10px] py-[10px]">
+
+            <div className="flex items-start gap-[9px] rounded-[12px] border-[0.8px] border-foreground/8 px-[11px] py-[9px]">
+              <Globe aria-hidden className="mt-[2px] size-[13px] shrink-0 text-foreground" strokeWidth={1.9} />
+              <span className="flex min-w-0 flex-1 flex-col gap-[2px]">
+                <span className="text-[11px] font-medium text-foreground">{r.webSearch.title}</span>
+                <span className="text-[9.2px] leading-[13px] text-muted-foreground">{r.webSearch.note}</span>
+              </span>
+              <MiniSwitch on />
+            </div>
+
+            <div className="flex flex-col rounded-[12px] border-[0.8px] border-foreground/8 pb-[4px]">
+              <GroupHead
+                title={r.quality.title}
+                extra={
+                  off ? (
+                    <motion.span
+                      initial={{ opacity: 0 }}
+                      animate={{ opacity: 1 }}
+                      transition={{ delay: flip }}
+                      className="rounded-full bg-brand-orange-soft px-[6px] py-[1px] text-[8.8px] font-semibold text-orange-foreground"
+                    >
+                      {r.groupOff}
+                    </motion.span>
+                  ) : null
+                }
+              />
+              {r.quality.rules.map((title, i) => (
+                <RuleLine key={title} title={title}>
+                  {i === 0 && off && (
+                    <motion.span
+                      initial={{ opacity: 0 }}
+                      animate={{ opacity: 1 }}
+                      transition={{ delay: flip }}
+                      className="text-[9.2px] font-medium text-orange-foreground"
+                    >
+                      {r.off}
+                    </motion.span>
+                  )}
+                  <MiniSwitch on={!(i === 0 && off)} delay={i === 0 ? flip : 0} focus={i === 0 ? "r-switch" : undefined} />
+                </RuleLine>
+              ))}
+            </div>
+
+            <div className="flex flex-col rounded-[12px] border-[0.8px] border-foreground/8 pb-[6px]">
+              <GroupHead title={r.safety.title} open={false} extra={<span className="text-[9.2px] text-subtle">{r.safety.count}</span>} />
+            </div>
+
+            <div className="flex flex-col rounded-[12px] border-[0.8px] border-foreground/8 pb-[4px]">
+              <GroupHead title={r.protection.title} />
+              <RuleLine title={r.protection.rule}>
+                <span className="flex items-center gap-[4px] text-[9.2px] text-muted-foreground">
+                  <Lock aria-hidden className="size-[10px]" strokeWidth={2} />
+                  {r.protection.locked}
+                </span>
+              </RuleLine>
+            </div>
+          </div>
+          {/* At the bottom, so the rows (and the switch the pointer just clicked) stay where they are. */}
+          <AnimatePresence initial={false}>
+            {off && (
+              <motion.div
+                initial={{ opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.3, ease: EASE, delay: flip + 0.2 }}
+                className="absolute inset-x-[10px] bottom-[10px] flex flex-col gap-[3px] rounded-[12px] bg-brand-orange-soft px-[11px] py-[8px]"
+              >
+                <span className="text-[10.4px] font-semibold text-orange-foreground">
+                  {r.banner} <span className="font-normal text-foreground-secondary">{r.bannerDetail}</span>
+                </span>
+                <span className="text-[9.6px] font-medium text-foreground underline underline-offset-2">{r.turnAllOn}</span>
+              </motion.div>
+            )}
+          </AnimatePresence>
+        </motion.div>
+      )}
+    </AnimatePresence>
   );
 }
 
@@ -620,7 +825,7 @@ function DocViewer({ s, beat }: { s: LandingShowcase; beat: number }) {
           animate={{ opacity: 1, x: 0 }}
           transition={{ duration: 0.38, ease: EASE }}
           data-focus="d-viewer"
-          className={cn(miniGlass, "absolute top-[8px] left-[528px] flex h-[528px] w-[352px] flex-col rounded-[18px]")}
+          className={sidePanel}
         >
           <div className="flex items-center gap-2 border-b-[0.8px] border-foreground/8 px-[14px] py-[11px]">
             <span className="flex size-[24px] items-center justify-center rounded-[7px] bg-brand-orange/15 text-brand-orange">

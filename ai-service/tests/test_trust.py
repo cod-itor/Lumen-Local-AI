@@ -81,7 +81,8 @@ def test_current_info_questions_prefer_fresh_pages(rules):
         {"url": "https://b.example.org/x", "title": "new", "publishedDate": "2026-11-10"},
     ]
     assert [p["title"] for p in evidence.pick_pages(res, rules)] == ["old", "new"]  # rank alone
-    assert [p["title"] for p in evidence.pick_pages(res, rules, current=True, today=TODAY)] == ["new", "old"]
+    # a current-info question: the page older than staleDays is dropped while a newer dated page is there
+    assert [p["title"] for p in evidence.pick_pages(res, rules, current=True, today=TODAY)] == ["new"]
 
 
 def test_chunk_rerank_only_above_the_floor(rules):
@@ -142,6 +143,7 @@ def test_finalize_adds_the_lines_to_completed_web_answers(rules):
     ctx = {"pipeline": "WEB", "staleYear": 2022, "sources": [src]}
     res = _finalize("It has 17 million people [1].", "EN", ctx)
     assert res["content"].count("Figures from sources dated 2022") == 1 and "check important facts" in res["content"]
+    assert res["content"].startswith("I could not find recent information; the newest source I found is from 2022.")
     off = _finalize("It has 17 million people [1].", "EN", {**ctx, "rulesOff": ["quality.fallback_notes"]})
     assert "Figures from" not in off["content"] and "check important facts" not in off["content"]
     chat = _finalize("It has 17 million people.", "EN", {**ctx, "pipeline": "CHAT"})
@@ -165,5 +167,5 @@ async def test_prepare_marks_trust_and_names_the_year_of_old_sources(live, web):
     assert ctx["metrics"]["sourceTrust"] == ["HIGH", "NEUTRAL"]
     assert ctx["staleYear"] == 2023
     prompt = "\n".join(m["content"] for m in data["messages"])
-    assert "The newest source is from 2023; say the year of any figure." in prompt
+    assert "No recent source was found: the newest is from 2023. Begin the answer by saying" in prompt
     assert "HIGH" not in prompt and "NEUTRAL" not in prompt  # the model never sees the level

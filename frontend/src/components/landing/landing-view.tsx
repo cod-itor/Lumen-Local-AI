@@ -8,7 +8,9 @@ import { Features } from "./features";
 import { Footer } from "./footer";
 import { Hero } from "./hero";
 import { HowItWorks } from "./how-it-works";
+import { Models } from "./models";
 import { RunsLocally } from "./runs-locally";
+import { Setup } from "./setup";
 import { Showcase } from "./showcase";
 import { TopNav } from "./top-nav";
 
@@ -21,9 +23,11 @@ export function LandingView({ bundle }: { bundle: Localized<LandingContent> }) {
       <main className="relative">
         <Hero hero={content.hero} />
         <Showcase preview={content.preview} showcase={content.showcase} />
+        <Models models={content.models} />
         <Features features={content.features} />
         <HowItWorks steps={content.steps} />
         <RunsLocally privacy={content.privacy} />
+        <Setup setup={content.setup} />
         <Cta cta={content.cta} />
       </main>
       <Footer footer={content.footer} />

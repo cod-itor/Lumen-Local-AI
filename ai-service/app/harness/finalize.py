@@ -305,6 +305,11 @@ async def _finalize(req: dict[str, Any]) -> dict[str, Any]:
             text = source_labels.drop_source_talk(
                 text, r.patterns, r.harness.get("style") or {}, context.get("sources") or []
             )
+            # "(reported on 2 October 2026)" with a date no source has (style.reportedDateIntro)
+            from app.harness import source_dates
+
+            intro = (r.patterns.get("style.reportedDateIntro") or [None])[0]
+            text = source_dates.drop_unsourced(text, intro, context.get("sources") or [])
 
         gcfg = r.harness["grounding"]
         abstain_text = mode.abstain_text
@@ -447,6 +452,29 @@ async def _finalize(req: dict[str, Any]) -> dict[str, Any]:
             note = features.translation_note("answer" + failed)
     elif task == "MESSAGE" and context.get("translationMissing"):  # the Khmer question went in untranslated
         note = features.translation_note("question" + failed)
+    body = original_content or text  # the reader lines below look at the answer without the lead
+    year = context.get("staleYear")
+    if year and task == "MESSAGE" and pipeline == "WEB" and status == "COMPLETED":
+        # A current-info answer from old sources opens by saying so (web.freshness.staleLead) when the model did not:
+        # in front of the model-language text (offsets shifted) and of each translation in its own language.
+        from app.harness.sentences import utf16
+        from app.web import trust
+
+        lead = trust.stale_lead(original_content or text, int(year), r)
+        if lead:
+            en = f"{lead['EN']}\n\n"
+            if original_content is not None:
+                original_content = en + original_content.strip()
+                text = f"{lead.get('KM') or lead['EN']}\n\n{text.strip()}"
+            else:
+                text = en + text.strip()
+            if "KM" in translations:
+                translations["KM"] = f"{lead.get('KM') or lead['EN']}\n\n{translations['KM'].strip()}"
+            shift = utf16(en, len(en))
+            for s in (grounding or {}).get("sentences") or []:
+                if "start" in s:
+                    s["start"], s["end"] = s["start"] + shift, s["end"] + shift
+            context["staleLead"] = True
     notes_on = "quality.fallback_notes" not in sw
     if not notes_on:
         note = None
@@ -461,11 +489,16 @@ async def _finalize(req: dict[str, Any]) -> dict[str, Any]:
         # web.freshness.figuresLine and web.trust.caution, EN + KM, for the reader (stripped from history and titles)
         from app.web import trust
 
-        for line in trust.reader_lines(original_content or text, context, r):
+        for line in trust.reader_lines(body, context, r):
             if line not in text:
                 text = f"{text.strip()}\n\n{line}"
     if note:
         text = f"{text.strip()}\n\n{note}"  # at the end, so grounding offsets stay valid
+    from app.models.translator import drop_unknown  # the last guard: NLLB's "⁇" never reaches an answer
+
+    text = drop_unknown(text)
+    original_content = drop_unknown(original_content) if original_content else original_content
+    translations = {k: drop_unknown(v) for k, v in translations.items()}
     base["originalContent"], base["translations"] = original_content, translations
 
     suggestions = list((context.get("routing") or {}).get("suggestions") or []) + extra_suggestions  # F14

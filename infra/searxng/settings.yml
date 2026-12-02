@@ -1,17 +1,29 @@
 # Self-hosted web search for the WEB pipeline (AI_SERVICE.md §7.5).
 # Bound to 127.0.0.1 only; the secret below is fine for local use.
 #
-# Engines: only these four, all without an API key or an account. Several independent general engines, so one engine
-# refusing requests (a CAPTCHA, HTTP 429) leaves the others answering; Wikipedia adds an encyclopedic source.
-# Google ("access denied") and Yahoo ("HTTP error") never answered from the owner's connection in Cambodia, so they are
-# left out: they only added failures. Mojeek and Startpage exist in this SearXNG version but are inactive upstream
-# (proof-of-work CAPTCHA). Brave's result links come back without a host in this version ("http:///go/v1/…"); the AI
-# service uses those results as title + snippet only. The AI service also reuses an identical query for a few minutes
-# and keeps a gap between searches (rules/harness.yaml → web.searchCacheSeconds, web.minSecondsBetweenSearches), so
-# the engines see few requests.
+# Engines: only these, all without an API key or an account, each with its own index, so one engine refusing
+# requests (a CAPTCHA, HTTP 429) leaves the others answering. Measured from the owner's connection on 2026-12-02
+# (one English and one Khmer query each, 20 s apart): brave and yandex answer both; mojeek and mwmbl answer English.
+# The AI service asks ONE engine per query, in turn, and a second only when the first fails or finds little
+# (rules/harness.yaml → web.engines), with its own rate limits and back-off, so no engine sees a burst.
+# Left out: duckduckgo (CAPTCHA, and its engine never pauses itself, so it was asked again on every query), bing
+# (connection errors nearly all day, off-topic results), google and yahoo (never answered from this connection),
+# qwant and wikidata (access denied), startpage and yep (CAPTCHA / HTTP error), wiby (small web, off-topic),
+# marginalia (needs an API key). Wikipedia is asked directly by the AI service (its search API), not through
+# SearXNG: SearXNG's wikipedia engine only looks up the whole question as an article title and almost never matched.
+# Brave's result links come back without a host in this version ("http:///go/v1/…"); the AI service uses those
+# results as title + snippet only. Mojeek is marked inactive upstream (a proof-of-work CAPTCHA) but answered here;
+# it is switched on below and simply fails over if that changes.
 use_default_settings:
   engines:
-    keep_only: [bing, brave, duckduckgo, wikipedia]
+    keep_only:
+      - brave
+      - mojeek
+      - mwmbl
+      # Yandex: the only second engine that answers Khmer queries. With it, search queries also go to Yandex (a
+      # Russian company). To stop that, delete this line and the yandex block below, and remove yandex from
+      # rules/harness.yaml → web.engines.order.
+      - yandex
 server:
   secret_key: "lumen-local-searxng-secret"
   limiter: false
@@ -19,32 +31,33 @@ server:
 search:
   formats: [html, json]
   safe_search: 1
-  # Short suspensions (seconds): an engine that refused requests is tried again after a few minutes instead of the
-  # default hour to two weeks. The Cloudflare and reCAPTCHA cases stay longer: retrying them sooner only gets
-  # blocked again.
+  # Suspensions (seconds) after an engine refuses. On 2026-12-01 Brave answered 429 again at the end of every
+  # 5-minute pause (7 times in 38 minutes): a longer pause lets the limit clear. The AI service keeps its own
+  # back-off on top (15 minutes, doubling up to 2 hours).
   suspended_times:
-    SearxEngineAccessDenied: 300
-    SearxEngineCaptcha: 600
-    SearxEngineTooManyRequests: 300
+    SearxEngineAccessDenied: 1800
+    SearxEngineCaptcha: 3600
+    SearxEngineTooManyRequests: 1800
     cf_SearxEngineCaptcha: 3600
     cf_SearxEngineAccessDenied: 3600
     recaptcha_SearxEngineCaptcha: 3600
 outgoing:
-  # A slow connection (Cambodia): 4 s timed out Brave and DuckDuckGo. Each engine gets 8 s; SearXNG answers when all
-  # are done or out of time; the AI service waits 10 s for the whole search (rules/harness.yaml → web.searchTimeoutSeconds).
+  # A slow connection (Cambodia): 4 s timed out Brave and DuckDuckGo. Each engine gets 8 s; the AI service waits 10 s
+  # for the whole search (rules/harness.yaml → web.searchTimeoutSeconds).
   request_timeout: 8.0
   max_request_timeout: 9.0
 engines:
-  - name: bing
-    disabled: false
-    timeout: 8.0
   - name: brave
     disabled: false
     timeout: 8.0
-  - name: duckduckgo
+  - name: mojeek
+    disabled: false
+    inactive: false
+    timeout: 8.0
+  - name: mwmbl
     disabled: false
     timeout: 8.0
-  - name: wikipedia
+  # Yandex (see keep_only above): delete this block together with its keep_only line.
+  - name: yandex
     disabled: false
-    timeout: 6.0
-    display_type: ["infobox", "list"]   # also in the result list, so the AI service can read the article
+    timeout: 8.0

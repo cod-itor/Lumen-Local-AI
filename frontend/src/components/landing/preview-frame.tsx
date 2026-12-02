@@ -1,9 +1,10 @@
 "use client";
 
-import { motion, useReducedMotion, useScroll, useTransform } from "motion/react";
+import { motion, useScroll, useTransform } from "motion/react";
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { usePerfTier } from "@/lib/performance";
 import { EASE } from "./motion";
+import { useReducedAfterHydration } from "./typewriter";
 
 const W = 1200;
 const H = 780;
@@ -22,7 +23,7 @@ export function PreviewFrame({
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const [scale, setScale] = useState(1);
-  const reducedMotion = useReducedMotion();
+  const reducedMotion = useReducedAfterHydration();
   const tier = usePerfTier();
   const reduce = reducedMotion || tier !== "full";
   // Starts tilted back and flattens as it scrolls into view.

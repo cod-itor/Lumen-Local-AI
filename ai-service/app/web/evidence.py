@@ -16,7 +16,6 @@ from urllib.parse import urlsplit
 from pgvector import Vector
 
 from app import db
-from app.config import get_settings
 from app.errors import ServiceError
 from app.guard.markdown_policy import norm_url
 from app.guard.url_safety import check_static, safe_get
@@ -339,14 +338,9 @@ def snippet_site_name(title: str, engine: str, r: Rules) -> str:
 
 
 async def _fetch_page(url: str, title_hint: str, published: str | None, r: Rules) -> list[WebChunk]:
-    from app.guard.engine import untrusted_score
-    from app.harness.language import detect_language
-    from app.harness.normalize import normalize
-    from app.rag.chunking import chunk_pages
     from app.web.extract import extract
 
     w = r.harness["web"]
-    s = get_settings()
     url_hash = hashlib.sha256(norm_url(url).encode()).hexdigest()
     cached = await _cached(url_hash, int(w["cacheHours"]))
     if cached is not None:
@@ -355,7 +349,7 @@ async def _fetch_page(url: str, title_hint: str, published: str | None, r: Rules
         page = await safe_get(
             url,
             headers={
-                "User-Agent": f"StudyAssistantBot/1.0 (+{s.public_url})",
+                "User-Agent": str(w.get("fetchUserAgent") or "Lumen/1.0"),
                 "Accept": "text/html,application/xhtml+xml,text/plain;q=0.9",
             },
             max_bytes=int(w["maxPageBytes"]),
@@ -374,12 +368,36 @@ async def _fetch_page(url: str, title_hint: str, published: str | None, r: Rules
         return []
     if not ex:
         return []
-    text = normalize(ex["text"], r.guardrails)
+    title = (ex.get("title") or title_hint or site_of(url))[:500]
+    pub = str(ex.get("date") or published or "")[:40] or None
+    return await _page_chunks(page.url, url_hash, title, pub, ex["text"], r)
+
+
+async def _text_page(res: dict[str, Any], r: Rules) -> list[WebChunk]:
+    """A page whose text came with the search result (Wikipedia asked directly): cached and chunked like a fetched
+    page, with no second request."""
+    url = str(res["url"])
+    url_hash = hashlib.sha256(norm_url(url).encode()).hexdigest()
+    cached = await _cached(url_hash, int(r.harness["web"]["cacheHours"]))
+    if cached is not None:
+        return cached
+    title = str(res.get("title") or site_of(url))[:500]
+    pub = str(res.get("publishedDate") or "")[:40] or None
+    return await _page_chunks(url, url_hash, title, pub, str(res.get("text") or ""), r)
+
+
+async def _page_chunks(page_url: str, url_hash: str, title: str, pub: str | None, raw: str, r: Rules) -> list[WebChunk]:
+    """Normalise, chunk, embed and store (`chunks`, source WEB) a page's text."""
+    from app.guard.engine import untrusted_score
+    from app.harness.language import detect_language
+    from app.harness.normalize import normalize
+    from app.rag.chunking import chunk_pages
+
+    w = r.harness["web"]
+    text = normalize(raw, r.guardrails)
     if len(text) < int(w["minPageChars"]):
         return []
-    title = (ex.get("title") or title_hint or site_of(url))[:500]
-    site = site_of(page.url)[:255]
-    pub = str(ex.get("date") or published or "")[:40] or None
+    site = site_of(page_url)[:255]
     harness = {**r.harness, "chunking": {**r.harness["chunking"], "targetTokens": int(w["chunkTokens"])}}
     pieces = chunk_pages([text], False, harness)[: int(w.get("maxChunksEmbeddedPerPage") or 10**6)]
     if not pieces:
@@ -402,7 +420,7 @@ async def _fetch_page(url: str, title_hint: str, published: str | None, r: Rules
                     c.text,
                     detect_language(c.text, r.harness),
                     flagged,
-                    page.url[:2000],
+                    page_url[:2000],
                     url_hash,
                     title,
                     site,
@@ -411,68 +429,295 @@ async def _fetch_page(url: str, title_hint: str, published: str | None, r: Rules
                 ),
             )
             row = await cur.fetchone()
-            out.append(WebChunk(str(row[0]), page.url, title, site, pub, c.text, flagged, v))  # type: ignore[index]
+            out.append(WebChunk(str(row[0]), page_url, title, site, pub, c.text, flagged, v))  # type: ignore[index]
     return out
 
 
-_SEARCH_CACHE: dict[tuple[str, int], tuple[float, list[dict[str, Any]]]] = {}
-_SEARCH_CACHE_MAX = 128
+_SEARCH_CACHE: dict[tuple[Any, ...], tuple[float, list[dict[str, Any]] | ServiceError]] = {}
+_SEARCH_CACHE_MAX = 512
 _search_locks: dict[int, asyncio.Lock] = {}  # one per event loop (tests run several loops)
 _last_search = 0.0  # monotonic time of the last request sent to SearXNG
+_KHMER_KEY = re.compile(r"[\u1780-\u17ff\u19e0-\u19ff]")
+_KEY_WORD = re.compile(r"[^\W_]+(?:['’][^\W_]+)*", re.UNICODE)
 
 
-def _cache_key(query: str, safesearch: int) -> tuple[str, int]:
-    return " ".join(unicodedata.normalize("NFKC", query).casefold().split()), safesearch
+def _cache_key(
+    query: str, safesearch: int, r: Rules | None = None, lookup: bool = False, scope: str = ""
+) -> tuple[Any, ...]:
+    """Near-identical queries share a key: the content words, case-folded, without the question words, articles and
+    other filler of web.query.dropWords, each once and sorted ("What is photosynthesis?" = "photosynthesis, what is
+    it"). A query that is only filler keeps its own words. `scope` keeps apart the same words searched another way
+    (on the Khmer engines, recent pages only)."""
+    text = unicodedata.normalize("NFKC", query).casefold()
+    if _KHMER_KEY.search(text):  # Khmer has no spaces between words: the whole text, spaces evened out
+        return (" ".join(text.split()), safesearch, lookup) + ((scope,) if scope else ())
+    words = [m.group(0) for m in _KEY_WORD.finditer(text)]
+    drop = {str(w).casefold() for w in ((r.harness["web"].get("query") or {}).get("dropWords") or [])} if r else set()
+    drop |= {str(w).casefold() for w in ((r.harness["web"].get("query") or {}).get("pronouns") or [])} if r else set()
+    kept = sorted({w for w in words if w not in drop}) or sorted(set(words))
+    return (" ".join(kept), safesearch, lookup) + ((scope,) if scope else ())
 
 
-async def search_results(query: str, safesearch: int, r: Rules) -> list[dict[str, Any]]:
-    """Step 2. Raises ServiceError(WEB_UNAVAILABLE) when SearXNG is unreachable or its engines refuse requests.
+def _cache_put(key: tuple[Any, ...], value: list[dict[str, Any]] | ServiceError, now: float, ttl: float) -> None:
+    if len(_SEARCH_CACHE) >= _SEARCH_CACHE_MAX:
+        for k in [k for k, (t, _) in _SEARCH_CACHE.items() if now - t >= ttl] or [next(iter(_SEARCH_CACHE))]:
+            _SEARCH_CACHE.pop(k, None)
+    _SEARCH_CACHE[key] = (now, value)
 
-    The same query within `web.searchCacheSeconds` reuses the earlier result (a failure is never kept); requests to
-    SearXNG are at least `web.minSecondsBetweenSearches` apart (a later one waits its turn)."""
+
+def _cache_get(key: tuple[Any, ...], now: float, ttl: float, fail_ttl: float) -> list[dict[str, Any]] | None:
+    """The cached result (a copy), None when there is none; raises a cached failure while it is fresh."""
+    hit = _SEARCH_CACHE.get(key)
+    if not hit:
+        return None
+    t, value = hit
+    if isinstance(value, ServiceError):
+        if now - t < fail_ttl:
+            raise ServiceError(value.code, value.message, value.status, {**value.extra, "cached": True})
+        return None
+    return [dict(x) for x in value] if now - t < ttl else None
+
+
+def _transient(e: ServiceError, r: Rules) -> bool:
+    """Only timeouts / connection errors (web.transientEngineErrors): a passing condition, never cached."""
+    words = [str(x).casefold() for x in r.harness["web"].get("transientEngineErrors") or []]
+    errors = [str(x).casefold() for x in e.extra.get("errors") or []]
+    return bool(errors) and all(any(w in x for w in words) for x in errors)
+
+
+async def _ask_engines(
+    query: str,
+    safesearch: int,
+    r: Rules,
+    rows: list[dict[str, Any]],
+    loop: asyncio.AbstractEventLoop,
+    *,
+    lang: str | None = None,
+    current: bool = False,
+    time_range: str | None = None,
+) -> list[dict[str, Any]]:
+    """One engine in turn; a second one when the first fails or finds fewer than web.engines.thinResults. Raises
+    WEB_UNAVAILABLE when no engine may be asked (limits, back-off) or every engine asked failed. `lang` chooses the
+    engine list (default: the query's own script); `current` the engines for recent pages."""
     global _last_search
-    from app.web.searxng import search
+    from app.web import engines, searxng
 
     w = r.harness["web"]
-    ttl = float(w.get("searchCacheSeconds") or 0)
+    ecfg = engines.cfg(r)
     gap = float(w.get("minSecondsBetweenSearches") or 0)
-    key = _cache_key(query, safesearch)
-    loop = asyncio.get_running_loop()
-    hit = _SEARCH_CACHE.get(key)
-    if hit and loop.time() - hit[0] < ttl:
-        return [dict(x) for x in hit[1]]
-    lock = _search_locks.setdefault(id(loop), asyncio.Lock())
-    async with lock:
-        hit = _SEARCH_CACHE.get(key)  # a request for the same query that waited for the lock
-        if hit and loop.time() - hit[0] < ttl:
-            return [dict(x) for x in hit[1]]
+    thin = int(ecfg.get("thinResults") or 0)
+    lang = lang or engines.language(query)
+    asked: set[str] = set()
+    found: list[dict[str, Any]] = []
+    errors: list[str] = []
+    last_error: ServiceError | None = None
+    answered = False
+    for _ in range(max(1, int(ecfg.get("maxEnginesPerQuery") or 2))):
+        name, skipped = engines.pick(lang, r, asked, current=current)
+        rows.extend({"engine": n, "skipped": why} for n, why in skipped.items())
+        if name is None:
+            break
+        asked.add(name)
         wait = _last_search + gap - loop.time() if _last_search else 0.0
         if wait > 0:
             await asyncio.sleep(wait)
+        engines.note_sent(name)
+        row: dict[str, Any] = {"engine": name, **({"timeRange": time_range} if time_range else {})}
+        rows.append(row)
         try:
-            found = await search(query, safesearch, int(w["maxResults"]), float(w.get("searchTimeoutSeconds") or 10))
+            got = await searxng.search(
+                query,
+                safesearch,
+                int(w["maxResults"]),
+                float(w.get("searchTimeoutSeconds") or 10),
+                engines=[name],
+                **({"time_range": time_range} if time_range else {}),
+            )
+        except ServiceError as e:
+            last_error = e
+            errs = [str(x) for x in e.extra.get("errors") or []]
+            row["error"] = ", ".join(errs) or e.message
+            if e.extra.get("reason") != searxng.ENGINES_REFUSING:
+                raise  # SearXNG itself is not answering: no other engine can help
+            errors += errs
+            if engines.is_refusal(errs, r):
+                row["backoffSeconds"] = round(engines.note_refused(name, r))
+            continue
         finally:
             _last_search = loop.time()
-        if ttl > 0:
-            if len(_SEARCH_CACHE) >= _SEARCH_CACHE_MAX:
-                now = loop.time()
-                for k in [k for k, (t, _) in _SEARCH_CACHE.items() if now - t >= ttl] or [next(iter(_SEARCH_CACHE))]:
-                    _SEARCH_CACHE.pop(k, None)
-            _SEARCH_CACHE[key] = (loop.time(), [dict(x) for x in found])
+        engines.note_ok(name)
+        answered = True
+        row["results"] = len(got)
+        seen = {page_key(str(x.get("url") or "")) for x in found}
+        found += [x for x in got if page_key(str(x.get("url") or "")) not in seen]
+        if len(found) >= thin:
+            break
+    if found or answered:
+        return found  # [] when an engine answered and found nothing
+    if last_error is not None:
+        raise ServiceError(
+            last_error.code,
+            last_error.message,
+            last_error.status,
+            {**last_error.extra, "engines": sorted(asked), "errors": sorted(set(errors))},
+        )
+    raise ServiceError(
+        "WEB_UNAVAILABLE",
+        "No search engine may be asked right now.",
+        503,
+        {"retryable": True, "reason": "ENGINES_REFUSING", "errors": ["rate limited"], "engines": []},
+    )
+
+
+async def search_results(
+    query: str,
+    safesearch: int,
+    r: Rules,
+    *,
+    lookup: bool | str = False,
+    info: list[dict[str, Any]] | None = None,
+    lang: str | None = None,
+    current: bool = False,
+) -> list[dict[str, Any]]:
+    """Step 2. Raises ServiceError(WEB_UNAVAILABLE) when SearXNG is unreachable or no engine could answer.
+
+    Engines are asked one at a time in turn (app.web.engines); `lookup` also asks Wikipedia directly (a what / who /
+    define question), whose article comes first. A near-identical query within `web.searchCacheSeconds` reuses the
+    earlier result; a failure that is not a passing timeout is reused for `web.failureCacheSeconds`, so a burst of
+    the same failing question does not reach the engines. Requests to SearXNG are at least
+    `web.minSecondsBetweenSearches` apart. `info` receives one row per engine asked or passed over.
+
+    `lookup` may be the text to search Wikipedia with (a known name) instead of the query.
+    `lang` forces an engine list (a Khmer question's English pivot still goes to the engines that handle Khmer).
+    `current` (a question about something recent) asks the engines of web.engines.orderCurrent with SearXNG's
+    time_range, each range of web.freshness.timeRanges in turn until one finds something."""
+    from app.web import wikipedia
+
+    w = r.harness["web"]
+    ttl = float(w.get("searchCacheSeconds") or 0)
+    fail_ttl = float(w.get("failureCacheSeconds") or 0)
+    ranges = [str(x) for x in ((w.get("freshness") or {}).get("timeRanges") or [])] if current else []
+    key = _cache_key(query, safesearch, r, lookup, f"{lang or ''}|{'current' if current else ''}".strip("|"))
+    rows: list[dict[str, Any]] = info if info is not None else []
+    loop = asyncio.get_running_loop()
+
+    def cached() -> list[dict[str, Any]] | None:
+        try:
+            hit = _cache_get(key, loop.time(), ttl, fail_ttl)
+        except ServiceError as e:
+            rows.append({"engine": "cache", "error": ", ".join(e.extra.get("errors") or []) or e.message})
+            raise
+        if hit is not None:
+            rows.append({"engine": "cache", "results": len(hit)})
+        return hit
+
+    hit = cached()
+    if hit is not None:
+        return hit
+    lock = _search_locks.setdefault(id(loop), asyncio.Lock())
+    async with lock:
+        hit = cached()  # a request for the same query that waited for the lock
+        if hit is not None:
+            return hit
+        engine_rows: list[dict[str, Any]] = []
+        wiki_rows: list[dict[str, Any]] = []
+
+        async def ask() -> list[dict[str, Any]]:
+            got: list[dict[str, Any]] = []
+            for tr in ranges or [None]:  # recent pages first; a wider range only when nothing came back
+                got = await _ask_engines(
+                    query, safesearch, r, engine_rows, loop, lang=lang, current=current, time_range=tr
+                )
+                if got:
+                    break
+            return got
+
+        jobs = [ask()]
+        if lookup:
+            jobs.append(wikipedia.lookup(lookup if isinstance(lookup, str) else query, r, wiki_rows))
+        done = await asyncio.gather(*jobs, return_exceptions=True)
+        rows += engine_rows + wiki_rows
+        wiki = done[1] if lookup and isinstance(done[1], list) else []
+        first = done[0]
+        kept_for = ttl
+        if isinstance(first, BaseException):
+            if not isinstance(first, ServiceError) or not wiki:
+                if isinstance(first, ServiceError) and fail_ttl > 0 and not _transient(first, r):
+                    _cache_put(key, first, loop.time(), max(ttl, fail_ttl))
+                raise first
+            first = []
+            kept_for = min(ttl, fail_ttl)  # only Wikipedia answered: ask the engines again soon
+        keys = {page_key(x["url"]) for x in wiki}
+        found = wiki + [x for x in first if page_key(str(x.get("url") or "")) not in keys]
+        if kept_for > 0:
+            # stored as if older, so it expires after `kept_for` under the usual searchCacheSeconds check
+            _cache_put(key, [dict(x) for x in found], loop.time() - (ttl - kept_for), ttl)
         return found
+
+
+async def search_plan(
+    steps: list[dict[str, Any]],
+    safesearch: int,
+    r: Rules,
+    *,
+    info: list[dict[str, Any]] | None = None,
+    current: bool = False,
+) -> list[dict[str, Any]]:
+    """Each query of the plan in turn ({query, lookup, lang}: a Khmer question's own text, then its English pivot);
+    the result lists merged in turn (first of each, then second of each, …), no page twice. Raises the first
+    WEB_UNAVAILABLE only when every query failed."""
+    lists: list[list[dict[str, Any]]] = []
+    first_error: ServiceError | None = None
+    for step in steps:
+        rows: list[dict[str, Any]] = []
+        try:
+            lists.append(
+                await search_results(
+                    str(step["query"]),
+                    safesearch,
+                    r,
+                    lookup=step.get("lookup") or False,
+                    info=rows,
+                    lang=step.get("lang"),
+                    current=current,
+                )
+            )
+        except ServiceError as e:
+            if e.code != "WEB_UNAVAILABLE":
+                raise
+            first_error = first_error or e
+        finally:
+            if info is not None:
+                info += [{**row, "query": step["query"]} for row in rows] if len(steps) > 1 else rows
+    if not lists:
+        assert first_error is not None
+        raise first_error
+    merged: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for i in range(max((len(x) for x in lists), default=0)):
+        for found in lists:
+            if i < len(found):
+                key = page_key(str(found[i].get("url") or ""))
+                if key not in seen:
+                    seen.add(key)
+                    merged.append(found[i])
+    return merged
 
 
 def pick_pages(
     results: list[dict[str, Any]], r: Rules, *, current: bool = False, today: date | None = None
 ) -> list[dict[str, Any]]:
     """Step 3: the results that will be read, in order (block-list sites dropped, ordered by rank + trust
-    (+ freshness for a current-info question), allowed, no duplicates, per-domain cap, page cap)."""
-    from app.web.trust import order_results
+    (+ freshness for a current-info question), allowed, no duplicates, per-domain cap, page cap). For a current-info
+    question, pages dated staleDays or more ago are dropped while a newer dated page is there."""
+    from app.web.trust import drop_stale, order_results
 
     w = r.harness["web"]
     picked: list[dict[str, Any]] = []
     per_domain: dict[str, int] = {}
     seen: set[str] = set()
+    if current:
+        results = drop_stale(results, today, r)
     for res in order_results(results, r, current=current, today=today):
         url = res["url"]
         key = page_key(url)
@@ -521,7 +766,15 @@ async def gather(
         ok = False
         try:
             out: list[WebChunk] = []
-            if not p.get("snippetOnly"):
+            if p.get("text"):  # the article came with the result (Wikipedia asked directly)
+                try:
+                    out = await _text_page(p, r)
+                except ServiceError as e:
+                    if e.code in _EMBED_CODES:
+                        raise
+                except Exception as e:  # noqa: BLE001 — a page that fails in any way is just skipped
+                    log.info("skip %s: %s", site_of(p["url"]), type(e).__name__)
+            elif not p.get("snippetOnly"):
                 try:
                     out = await _fetch_page(p["url"], p["title"], p.get("publishedDate"), r)
                 except ServiceError as e:

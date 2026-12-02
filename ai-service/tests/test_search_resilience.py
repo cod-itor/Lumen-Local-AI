@@ -56,7 +56,7 @@ def engine(monkeypatch, rules):
     """A fake SearXNG behind evidence.search_results; a fresh cache and gap clock for each test."""
     state: dict = {"calls": [], "error": None}
 
-    async def search(query, safesearch, limit, wait_seconds=10.0):
+    async def search(query, safesearch, limit, wait_seconds=10.0, engines=None):
         state["calls"].append((query, safesearch, time.monotonic()))
         if state["error"]:
             raise state["error"]
@@ -66,6 +66,7 @@ def engine(monkeypatch, rules):
     monkeypatch.setattr(evidence, "_SEARCH_CACHE", {})
     monkeypatch.setattr(evidence, "_last_search", 0.0)
     monkeypatch.setitem(rules.harness["web"], "minSecondsBetweenSearches", 0)
+    monkeypatch.setitem(rules.harness["web"]["engines"], "thinResults", 0)  # one result is enough here
     return state
 
 
@@ -88,13 +89,31 @@ async def test_the_cache_expires(engine, rules, monkeypatch):
     assert len(engine["calls"]) == 2
 
 
-async def test_a_failure_is_not_kept(engine, rules):
+async def test_a_refusal_is_kept_briefly(engine, rules, monkeypatch):
+    """A burst of the same failing question does not reach the engines: the failure is reused for
+    failureCacheSeconds (both engines tried once), then the engines are asked again."""
+    monkeypatch.setitem(rules.harness["web"], "failureCacheSeconds", 0.05)
     engine["error"] = ServiceError("WEB_UNAVAILABLE", "refusing", 503, {"reason": "ENGINES_REFUSING"})
+    info: list = []
+    for _ in range(3):
+        with pytest.raises(ServiceError):
+            await evidence.search_results("angkor wat", 1, rules, info=info)
+    assert len(engine["calls"]) == 2  # the first engine and a second one, once
+    assert [row["engine"] for row in info][2:] == ["cache", "cache"]
+    engine["error"] = None
+    await asyncio.sleep(0.08)
+    assert await evidence.search_results("angkor wat", 1, rules)
+    assert len(engine["calls"]) == 3
+
+
+async def test_a_timeout_is_not_kept(engine, rules):
+    engine["error"] = ServiceError(
+        "WEB_UNAVAILABLE", "slow", 503, {"reason": "ENGINES_REFUSING", "errors": ["timeout"]}
+    )
     with pytest.raises(ServiceError):
         await evidence.search_results("angkor wat", 1, rules)
     engine["error"] = None
-    assert await evidence.search_results("angkor wat", 1, rules)
-    assert len(engine["calls"]) == 2
+    assert await evidence.search_results("angkor wat", 1, rules)  # asked again at once: a passing condition
 
 
 async def test_requests_keep_the_gap(engine, rules, monkeypatch):
@@ -109,7 +128,8 @@ async def test_requests_keep_the_gap(engine, rules, monkeypatch):
 
 def test_rules_have_the_cache_and_gap(rules):
     w = rules.harness["web"]
-    assert 60 <= float(w["searchCacheSeconds"]) <= 600 and 1 <= float(w["minSecondsBetweenSearches"]) <= 10
+    assert float(w["searchCacheSeconds"]) == 86400 and float(w["failureCacheSeconds"]) == 60
+    assert 1 <= float(w["minSecondsBetweenSearches"]) <= 10
 
 
 async def test_engines_refusing_gives_its_own_note(live, monkeypatch):
@@ -217,7 +237,7 @@ def test_simpler_query(rules):
 async def test_snippet_sources_are_labelled_and_carry_no_chunk_id(live, monkeypatch):
     calls: list[str] = []
 
-    async def search(query, safesearch, r):
+    async def search(query, safesearch, r, **_):
         calls.append(query)
         return (
             []
@@ -274,7 +294,7 @@ async def test_searxng_passes_the_engine_errors(monkeypatch):
 async def test_engine_timeouts_are_tried_once_more(live, monkeypatch, errors, second, outcome, note):
     calls: list[str] = []
 
-    async def search(query, safesearch, r):
+    async def search(query, safesearch, r, **_):
         calls.append(query)
         if len(calls) == 1 or second is None:
             raise _engines_failing(errors)

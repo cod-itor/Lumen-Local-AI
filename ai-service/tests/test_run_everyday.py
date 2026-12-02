@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -54,6 +55,17 @@ class Fake:
                     "pipeline": "WEB" if web else "CHAT",
                     "webOutcome": "SEARCHED" if web else "SKIPPED",
                     "webQuery": text if web else None,
+                    **(
+                        {
+                            "webEngines": [
+                                {"engine": "brave", "error": "too many requests"},
+                                {"engine": "yandex", "results": 5},
+                            ],
+                            "webRetry": {"query": text, "found": True},
+                        }
+                        if web
+                        else {}
+                    ),
                     "tools": [{"tool": "CALCULATOR", "input": "2+2", "output": "4"}] if "2+2" in text else [],
                     "routing": {"intents": ["MATH"] if "2+2" in text else [], "suggestions": []},
                     "outputLanguage": "EN",
@@ -125,6 +137,9 @@ async def test_record_fields(tmp_path):
     assert rec["sources"] == ["a.org", "en.wikipedia.org"] and rec["grounding"] == "GROUNDED"
     assert rec["answerLanguage"] == "EN" and rec["attempts"] == 1 and rec["ttftS"] is not None
     assert rec["flags"] == []
+    assert rec["webEngines"] == [{"engine": "brave", "error": "too many requests"}, {"engine": "yandex", "results": 5}]
+    assert rec["webRetry"] == {"query": item["text"], "found": True} and rec["webNote"] is None
+    assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\+00:00", rec["at"])
     assert json.loads(out.read_text().splitlines()[0])["id"] == "a1"
     for key in (
         "item",
@@ -267,8 +282,8 @@ async def test_search_gap_sets_the_gap_for_the_run(tmp_path, monkeypatch, capsys
         await ev.main()
     finally:
         set_rules(before)
-    default = float(before.harness["web"]["minSecondsBetweenSearches"])
-    assert seen["gap"] == (default if gap is None else gap)
+    assert seen["gap"] == (ev.RUN_SEARCH_GAP if gap is None else gap)  # a run waits 20 s by default, not the app's 3 s
+    assert ev.RUN_SEARCH_GAP == 20.0
     assert f"search gap {seen['gap']:g} s" in capsys.readouterr().out
 
 

@@ -28,12 +28,27 @@ def _repair(url: str, engine: str) -> tuple[str, bool] | None:
     return None
 
 
-async def search(query: str, safesearch: int, limit: int, wait_seconds: float = 10.0) -> list[dict[str, Any]]:
+async def search(
+    query: str,
+    safesearch: int,
+    limit: int,
+    wait_seconds: float = 10.0,
+    engines: list[str] | None = None,
+    time_range: str | None = None,
+) -> list[dict[str, Any]]:
     """Raises WEB_UNAVAILABLE when SearXNG does not answer properly, and WEB_UNAVAILABLE with
     `details.reason = ENGINES_REFUSING` when it answers with no result while engines report errors (suspended after a
-    CAPTCHA or HTTP 429, timing out): the engines are refusing requests, which is not "nothing found"."""
+    CAPTCHA or HTTP 429, timing out): the engines are refusing requests, which is not "nothing found".
+    `engines` asks only those engines (no category is sent then: SearXNG would add every engine of it).
+    `time_range` (day | week | month | year) keeps recent pages only; SearXNG skips an engine that cannot filter."""
     s = get_settings()
-    params = {"q": query, "format": "json", "language": "en", "safesearch": safesearch, "categories": "general"}
+    params: dict[str, Any] = {"q": query, "format": "json", "language": "en", "safesearch": safesearch}
+    if time_range:
+        params["time_range"] = time_range
+    if engines:
+        params["engines"] = ",".join(engines)
+    else:
+        params["categories"] = "general"
     try:
         async with httpx.AsyncClient(timeout=wait_seconds) as client:
             r = await client.get(f"{s.searxng_url}/search", params=params)

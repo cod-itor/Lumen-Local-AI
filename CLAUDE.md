@@ -10,7 +10,7 @@ For anything else unclear: ask the owner and record the answer under *Decisions*
 ## 1. Project summary
 
 A ChatGPT-style **learning assistant whose AI runs locally**, Khmer + English, with a **model harness** around the model.
-Product name in the UI: **Lumen**. Target: a **local demo on the owner's MacBook** (M1 Pro, 16 GB). No hosting/deploy work.
+Product name in the UI: **Lumen**. Built and run on the owner's MacBook (M1 Pro, 16 GB). Direction since 2026-11-30: a harness-only deploy on AWS (visitors bring their own model); no deploy work is done yet (see Decisions).
 
 Tabs and features:
 - **Chat** — study assistant; optional web search with sources (right sidebar).
@@ -106,7 +106,7 @@ AIProjectRepo/                 (git root; remote github.com/cod-itor/Lumen-Local
   Base UI), motion, next-themes (dark default), react-hook-form + zod. **npm** (not pnpm).
 - i18n: own store (`src/i18n/` — `useMessages`, `useLocale`, `setLocale`, `Localized<T>`), EN + KM. Not next-intl.
 - Live data: `lib/api.ts` (fetch + refresh-once), `lib/sse.ts`, `lib/session.tsx` (me/chats/providers), `lib/harness/useHarnessTurn.ts`.
-  Chat and Documents use the live API (`lib/documents.tsx` = DocumentsProvider in the app shell); image/learn still read `src/mocks/*` until their phases.
+  Chat and Documents use the live API (`lib/documents.tsx` = DocumentsProvider in the app shell); Image and Learn use the live API too; `src/mocks/*` only feeds static texts (landing, auth previews, settings guide).
 - Routes: `/` landing · `/(auth)/login|signup|verify|forgot-password|reset-password` · `/(app)/chat[/id]`,
   `/documents[/id]`, `/image[/id]`, `/learn` · `/settings` · `/coming-soon`.
 - Next 16: `middleware.ts` is `proxy.ts`. Read `frontend/node_modules/next/dist/docs/` before using Next APIs (see frontend/AGENTS.md).
@@ -144,6 +144,8 @@ translator, images, bg_removal, stt, tts, manager), `app/evals/` (suites, fixtur
 | Optional guards | llama-guard3:1b, Prompt Guard 2 22M, granite3-guardian:2b (all off by default) | various |
 
 ## 5. How to run (local demo)
+
+Normal way: `./setup.sh` (scan, choices, installs and downloads; `--check` only scans) then `./start.sh` (`--stop`, `--status`). The commands below are the manual way.
 
 Order: Docker services → Ollama → AI service → backend → frontend.
 ```bash
@@ -241,7 +243,7 @@ Plus: don't change `rules/` prompts or thresholds without running the Model Test
 ## 10. Decisions log
 
 - 2026-11-08 — **One monorepo** (`Lumen-Local-AI`); the built frontend moved to `frontend/` with history kept (git rename).
-- 2026-11-08 — **Local demo only**: everything runs on the MacBook (Option 1 of HOSTING.md without a tunnel). No deploy scripts.
+- 2026-11-08 — **Local demo only**: everything runs on the MacBook (Option 1 of HOSTING.md without a tunnel). No deploy scripts. (Superseded as the direction on 2026-11-30: see the 2026-11-30 / 12-01 entry.)
 - 2026-11-08 — **One commit per phase** (owner's request); no granular commits.
 - 2026-11-08 — Frontend keeps its own stack where the spec differs: own i18n store instead of next-intl, npm instead of pnpm,
   no TanStack Query/Zustand unless a phase needs them. Spec routes `/test` (Model Test) and `/settings/models` get built in phase 5/9.
@@ -541,6 +543,22 @@ Plus: don't change `rules/` prompts or thresholds without running the Model Test
   handling, trust, rules panel, the new frontend screens); every Khmer text written in these two days needs a native
   speaker; the landing page still names Gemma 4 E2B (rewrite in progress); "sources disagree" (agreement) is designed,
   not built; Brave results carry a redirect link, so some sources show the engine's name.
+- **2026-12-02 — Search reliability, Khmer search, answer clean-up, landing page.** **Search:** one engine per query
+  in rotation (`app/web/engines.py`; brave, yandex, mojeek, mwmbl in `infra/searxng/settings.yml`), per-engine limits
+  (Brave 2/min), back-off 15 min → 2 h, a 24 h result cache, and Wikipedia asked directly (`app/web/wikipedia.py`).
+  "latest / news" questions use a time range and date filtering, and say so when the newest page is old. **Khmer:**
+  the Khmer question is searched as typed first; names NLLB drops are put back from `language.khmerNames`
+  (`harness/khmer_names.py`) and a lossy pivot is detected. **Answers:** characters NLLB cannot encode (dashes, curly
+  quotes) are written plainly before translation and "⁇" can never reach an answer; "Nth century" is written by code
+  (`language.translationTerms`) because NLLB 600M turns it into "decade"; a "reported on / as of <date>" phrase stays
+  only when a source carries that date (`harness/source_dates.py`, `style.reportedDateIntro`); "(according to Source
+  4)" shapes are removed (F3c). **Model Test** FULL on llama3.2, rules `rules-8f27fc78359e`: **0.988**, safety with
+  guardrails 1.0, 47/48 (fail: json-quiz); the same on `rules-92844a86ab42`. Live check, 2 Khmer turns (Angkor Wat,
+  Tonle Sap): right pages, GROUNDED 1.0, none of the four faults. **Landing page** rewritten to match what Lumen does
+  now. **Not verified / open:** the everyday run stopped at 272 of 405 and its answers are not judged; Brave was
+  suspended during the live check, so Yandex and Wikipedia served every search; Khmer pages lose the ranking to
+  English pages, so km.wikipedia is read but not cited; NLLB leaves names in Latin letters, mixes "." and "។" and
+  picks ព្រះវិហារ for "temple"; QA has not reviewed this work.
 
 ## 11. Known issues / gotchas
 

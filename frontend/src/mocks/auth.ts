@@ -29,7 +29,7 @@ export const mockAuthBrand: Localized<AuthBrandContent> = {
       question: "Explain photosynthesis simply",
       answer:
         "Plants catch sunlight with chlorophyll and use it to turn water and carbon dioxide into sugar — releasing oxygen as a bonus.",
-      model: "Gemma 4 E2B · local",
+      model: "llama3.2 · on this computer",
     },
     points: [
       { icon: "landing-lock", title: "Private by design", body: "Your notes and chats never leave this device." },
@@ -47,7 +47,7 @@ export const mockAuthBrand: Localized<AuthBrandContent> = {
       question: "ពន្យល់ពីរស្មីសំយោគឱ្យងាយយល់",
       answer:
         "រុក្ខជាតិចាប់យកពន្លឺព្រះអាទិត្យដោយក្លរ៉ូភីល ហើយប្រើវាដើម្បីបំប្លែងទឹក និងកាបូនឌីអុកស៊ីតទៅជាស្ករ — ព្រមទាំងបញ្ចេញអុកស៊ីសែនផងដែរ។",
-      model: "Gemma 4 E2B · ក្នុងម៉ាស៊ីន",
+      model: "llama3.2 · លើកុំព្យូទ័រនេះ",
     },
     points: [
       { icon: "landing-lock", title: "ឯកជនតាំងពីដើម", body: "កំណត់ចំណាំ និងការជជែករបស់អ្នក មិនដែលចេញពីឧបករណ៍នេះទេ។" },

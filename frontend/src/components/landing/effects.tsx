@@ -3,6 +3,7 @@
 import { animate, motion, useInView, useReducedMotion } from "motion/react";
 import { useEffect, useRef } from "react";
 import { cn } from "@/lib/utils";
+import { useReducedAfterHydration } from "./typewriter";
 
 /**
  * Counts a stat up when it scrolls into view. Keeps any prefix/suffix
@@ -78,7 +79,7 @@ export function SpotlightCard({
 
 /** Thin gradient line that draws from left to right when scrolled into view. */
 export function DrawLine({ className }: { className?: string }) {
-  const reduce = useReducedMotion();
+  const reduce = useReducedAfterHydration();
   return (
     <motion.span
       aria-hidden

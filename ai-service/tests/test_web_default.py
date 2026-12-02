@@ -35,7 +35,7 @@ def web(monkeypatch):
     """A fake SearXNG + page fetcher + embedder. Returns a dict to steer it and record calls."""
     state: dict = {"results": _results(), "pages": {}, "searched": 0, "search_error": None, "fetch_error": None}
 
-    async def search(query, safesearch, r):
+    async def search(query, safesearch, r, **_):
         state["searched"] += 1
         state["query"] = query
         if state["search_error"]:
@@ -528,7 +528,7 @@ async def test_a_malformed_searxng_answer_falls_back_to_chat(live, web, monkeypa
     real = httpx.AsyncClient
     transport = httpx.MockTransport(lambda req: httpx.Response(200, content=b"[1]"))
     monkeypatch.setattr(searxng.httpx, "AsyncClient", lambda **kw: real(transport=transport, **kw))
-    monkeypatch.setattr(evidence, "search_results", lambda q, s, r: searxng.search(q, s, 8))
+    monkeypatch.setattr(evidence, "search_results", lambda q, s, r, **_: searxng.search(q, s, 8))
     ctx = _last(await _events(_req(QUESTION)))
     assert ctx["webOutcome"] == "UNAVAILABLE" and ctx["pipeline"] == "CHAT"
 

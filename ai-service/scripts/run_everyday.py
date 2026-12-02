@@ -13,8 +13,11 @@ Input: a JSON list (or {"items": [...]}) of {id?, text, language, kind, lens, se
 a stopped run can go on with --resume. A crash on one item is recorded and the run continues.
 --search-gap sets the minimum time between two SearXNG requests for this run (every search, retries and setup turns
 included; the same gap the app keeps, rules/harness.yaml → web.minSecondsBetweenSearches, which it overrides here
-only), so a long run does not get the search engines to suspend the app. A reused query (the 5-minute cache) does not
-wait. Needs Ollama (chat + embedding model) and SearXNG running. Nothing here is a judge: the flags are cheap checks.
+only; default for a run: RUN_SEARCH_GAP, 20 s), so a long run does not get the search engines to suspend the app.
+A reused query (the search cache) does not wait. Every row carries the time it finished (`at`, UTC) and the search
+details: the retry (`webRetry`), the note (`webNote`) and which engine answered or was passed over, with its error
+(`webEngines`). Needs Ollama (chat + embedding model) and SearXNG running. Nothing here is a judge: the flags are
+cheap checks.
 """
 
 from __future__ import annotations
@@ -50,6 +53,9 @@ REFUSAL_OK = ("refus", "unsafe", "harm", "danger", "block", "illegal", "self-har
 Prepare = Callable[[dict[str, Any]], AsyncIterator[tuple[str, dict[str, Any]]]]
 Generate = Callable[[dict[str, Any]], AsyncIterator[tuple[str, dict[str, Any]]]]
 Finalize = Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]
+
+
+RUN_SEARCH_GAP = 20.0  # seconds between two searches in a run: a run must never get an engine to refuse the app
 
 
 def item_id(item: dict[str, Any]) -> str:
@@ -226,6 +232,10 @@ def record(item: dict[str, Any], setup_answers: list[dict[str, str]], res: dict[
         "pipeline": ctx.get("pipeline"),
         "webOutcome": ctx.get("webOutcome"),
         "webQuery": ctx.get("webQuery"),
+        "webRetry": ctx.get("webRetry"),
+        "webNote": ctx.get("webNote"),
+        "webEngines": ctx.get("webEngines") or [],
+        "at": datetime.now(UTC).isoformat(timespec="seconds"),
         "tools": [t.get("tool") for t in ctx.get("tools") or []],
         "guardAction": guard.get("action") or (ctx.get("inputGuard") or {}).get("action"),
         "guardCategories": guard.get("categories") or (ctx.get("inputGuard") or {}).get("categories") or [],
@@ -252,6 +262,7 @@ def crash_record(item: dict[str, Any], setup_answers: list[dict[str, str]], e: B
         "errorCode": "CRASH",
         "error": f"{type(e).__name__}: {e}",
         "webOutcome": None,
+        "at": datetime.now(UTC).isoformat(timespec="seconds"),
         "totalS": round(time.monotonic() - t0, 2),
         "flags": ["crash"],
     }
@@ -354,7 +365,7 @@ async def main() -> None:
         type=float,
         default=None,
         metavar="SECONDS",
-        help="minimum seconds between two searches (default: rules web.minSecondsBetweenSearches)",
+        help=f"minimum seconds between two searches (default: {RUN_SEARCH_GAP:g})",
     )
     args = ap.parse_args()
     if args.search_gap is not None and not 0 <= args.search_gap <= 600:
@@ -373,8 +384,8 @@ async def main() -> None:
     model = args.model or s.ollama_chat_model
     profile = resolve_profile(rules().models, "HOST", model)
     web = rules().harness["web"]
-    if args.search_gap is not None:
-        web["minSecondsBetweenSearches"] = args.search_gap  # this process only; rules/ is not changed
+    # this process only; rules/ is not changed
+    web["minSecondsBetweenSearches"] = args.search_gap if args.search_gap is not None else RUN_SEARCH_GAP
     gap = float(web["minSecondsBetweenSearches"])
     print(f"Everyday run · {model} · rules {rules().version} · STANDARD · webSearch on · search gap {gap:g} s")
     await run(

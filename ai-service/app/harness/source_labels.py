@@ -27,21 +27,39 @@ _FIRST_LETTER = re.compile(r"^([*_\s]*)(\w)")
 _SENTENCE_END = re.compile(r"[.!?](?=[\s*_)\]]|$)")
 
 
+# words a model puts before a copied label inside brackets: "(according to Source 4)", "(see Source 2)"
+_PAREN_INTRO = (
+    r"(?:(?i:according\s+to|as\s+(?:stated|mentioned|noted|reported|shown|explained)\s+(?:in|by)|as\s+per|per|"
+    r"from|in|see|cf\.?|via|source:|based\s+on|reported\s+(?:in|by)|citing)\s+)?"
+)
+
+
 @lru_cache(maxsize=4)
 def _patterns(label: str) -> tuple[re.Pattern[str], ...]:
     lab = rf"(?:the\s+)?{label}"
+    inner = rf"\(\s*{_PAREN_INTRO}{lab}(?:\s*(?:,|and|&)\s*{lab})*\s*\)"  # "(Source 1)", "(according to Source 4)"
     return (
         # "[1] (Source 1)" → "[1]"
-        re.compile(rf"({_CITE})\s*\(\s*{lab}\s*\)"),
-        # "(Source 1) [1]" → "[1]"
-        re.compile(rf"\(\s*{lab}\s*\)\s*(?={_CITE})"),
+        re.compile(rf"({_CITE})\s*{inner}"),
+        # "(Source 1) [1]", "(according to Source 4) [6]" → the citation alone (it is the one grounding checked)
+        re.compile(rf"{inner}\s*(?={_CITE})"),
         # "According to (the) **Source 1** [1]" → "According to the source [1]"
         re.compile(
             rf"\b((?:[Aa]ccording to|[Aa]s stated in|[Aa]s per|[Bb]ased on|[Ii]n|[Ff]rom))\s+{lab}(?=\s*{_CITE})"
         ),
         # "**Source 2** [2] says" → "The source [2] says"
         re.compile(rf"{lab}(?=\s*{_CITE})"),
+        # "(according to Source 4)" with no citation next to it → "[4]"
+        re.compile(inner),
     )
+
+
+_DIGITS = re.compile(r"\d{1,2}")
+
+
+def _label_to_cite(m: re.Match[str]) -> str:
+    nums = list(dict.fromkeys(_DIGITS.findall(m.group(0))))
+    return f" [{', '.join(nums)}]" if nums else ""
 
 
 def _the_source(m: re.Match[str]) -> str:
@@ -105,9 +123,10 @@ def _fix(
         return part
     out = _name_sources(part, sites or {}) if narration else part
     if label:
-        paren_after, paren_before, after_prep, bare = _patterns(label)
+        paren_after, paren_before, after_prep, bare, paren_alone = _patterns(label)
         out = paren_after.sub(r"\1", out)
         out = paren_before.sub("", out)
+        out = paren_alone.sub(_label_to_cite, out)
         out = after_prep.sub(r"\1 the source", out)
         out = bare.sub(_the_source, out)
     for old, new in sorted(words.items(), key=lambda kv: len(kv[0]), reverse=True):

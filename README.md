@@ -6,13 +6,13 @@ with a model harness (rules, guardrails, grounding checks and a Model Test) arou
 
 | Tab / page | What it does |
 |---|---|
-| Chat | Answers with the model you picked; optional web search (SearXNG) with sources and "ask before searching" |
+| Chat | Answers with the model you picked; web search (SearXNG) is on by default, with sources, and is switched in the rules panel (the shield in the message bar) |
 | Documents | Upload PDF / DOCX / TXT / Markdown; answers cite the pages they came from, or say they couldn't find it |
 | Learn | Short interview → learning plan you approve → lessons → quizzes (≥ 70 % unlocks the next step) |
 | Image | Clarifying questions → a better prompt you approve → images (FLUX.2 klein, optional) → background removal |
 | Voice | Mic button in every composer: live English / Khmer transcription |
 | Model Test (`/test`) | Scores any model inside the harness (safety, injection, documents, tools, JSON, Khmer) |
-| Settings | Models (host, in-browser WebLLM, your own Ollama, a remote URL), language, privacy |
+| Settings | Models (host, in-browser WebLLM, your own Ollama), language, privacy |
 
 ## Requirements
 
@@ -43,7 +43,7 @@ same window. Ctrl+C stops only what this start started (containers keep their da
 app that was already open are left running). From another terminal: `./start.sh --status`, `./start.sh --stop`.
 `--no-open` skips opening the browser; `LUMEN_BACKEND_MEMORY=2g ./start.sh` gives the backend more memory.
 
-Sign up in the app; accounts whose email is listed in `ADMIN_EMAILS` (backend `.env`) are admins. Without `--images` the Image tab
+Sign up in the app; every account is a normal account (`ADMIN_EMAILS` in the backend `.env` sets an admin role that unlocks nothing yet: there are no admin screens). Without `--images` the Image tab
 still writes prompts but shows "Image generation needs the host machine" instead of generating.
 
 | Service | Port |

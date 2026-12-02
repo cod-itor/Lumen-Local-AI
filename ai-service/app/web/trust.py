@@ -125,11 +125,39 @@ def stale_year(chunks: list[Any], today: date | None, r: Rules) -> int | None:
     return max(years) if years else None
 
 
+def drop_stale(results: list[dict[str, Any]], today: date | None, r: Rules) -> list[dict[str, Any]]:
+    """A current-info question: results dated staleDays or more ago are dropped while a newer dated result is there
+    (undated results stay; when every dated result is old, all stay and the stale note tells the reader)."""
+    dated = [res for res in results if parse_date(res.get("publishedDate"))]
+    old = [res for res in dated if freshness(res.get("publishedDate"), today, r) <= 0]
+    if not old or len(old) == len(dated):
+        return results
+    ids = {id(x) for x in old}
+    return [res for res in results if id(res) not in ids]
+
+
 def stale_note(year: int, r: Rules) -> str:
     cfg = (r.harness.get("web") or {}).get("freshness") or {}
     return str(cfg.get("staleNote") or "The newest source is from {year}; say the year of any figure.").format(
         year=year
     )
+
+
+_SENTENCE_END = re.compile(r"[.!?។]\s|\n")
+
+
+def stale_lead(answer: str, year: int, r: Rules) -> dict[str, str] | None:
+    """web.freshness.staleLead (EN + KM) when the answer's first sentence does not name the newest source's year:
+    a current-info answer from old sources must say so first, never read as the latest news."""
+    texts = ((r.harness.get("web") or {}).get("freshness") or {}).get("staleLead") or {}
+    if not texts.get("EN"):
+        return None
+    body = answer.strip()
+    m = _SENTENCE_END.search(body)
+    first = body[: m.start() + 1] if m else body
+    if str(year) in first:
+        return None
+    return {k: str(v).format(year=year) for k, v in texts.items() if v}
 
 
 # ---------------------------------------------------------------- lines for the reader, under a web answer

@@ -36,15 +36,28 @@ export type LandingStackLayer = {
   models?: string[];
 };
 
+export type LandingSource = { site: string; title: string; tone: "muted" | "teal" | "yellow" | "blue" };
+
 export type LandingPreviewMessage = {
   question: string;
+  /** The live web search view shown while the answer is prepared (wording as in the app). */
+  search: {
+    /** "Searching the web for “{query}”". */
+    label: string;
+    query: string;
+    read: string;
+    skipped: string;
+    results: { site: string; title: string; read: boolean }[];
+  };
+  /** Folded search line once the answer starts ("Searched 4 sites"). */
   searchTrace: string;
-  intro: { text: string; source: string };
-  bullets: { title: string; text: string; source?: string }[];
-  code: { label: string; content: string };
-  followUp: string;
-  sources: { letter: string; tone: "muted" | "teal" | "yellow" }[];
-  sourcesLabel: string;
+  /** `cite`: 1-based number of the source in `sources`. */
+  intro: { text: string; cite: number };
+  bullets: { title: string; text: string; cite?: number }[];
+  sources: LandingSource[];
+  sourcesTitle: string;
+  /** "Only this search query left your computer: “{query}”". */
+  sourcesPrivacy: string;
 };
 
 export type LandingPreview = {
@@ -63,16 +76,14 @@ export type LandingPreview = {
     files: { name: string; kind: "pdf" | "docx" | "md" | "txt"; meta: string; embedding?: boolean }[];
     chats: string[];
   };
-  /** Sidebar body when the Image tab is open. */
-  images: { recents: string[] };
   message: LandingPreviewMessage;
   composerPlaceholder: string;
-  /** Composer's web-search chip. */
-  search: string;
+  /** Accessible name of the composer's rules shield. */
+  rulesButton: string;
   disclaimer: string;
 };
 
-export type ShowcaseSceneId = "chat" | "learn" | "image" | "docs";
+export type ShowcaseSceneId = "chat" | "docs" | "rules" | "learn";
 
 export type ShowcaseScene = {
   id: ShowcaseSceneId;
@@ -118,14 +129,21 @@ export type LandingShowcase = {
     correctLabel: string;
     unlocked: string;
   };
-  image: {
-    improvedLabel: string;
-    improvedPrompt: string;
-    approve: string;
-    edit: string;
-    generating: string;
-    images: string[];
-    doneLabel: string;
+  /** The rules scene: an answer in the asked format, then the rules panel (wording as in the app). */
+  rules: {
+    bullets: { title: string; text: string }[];
+    panelTitle: string;
+    panelIntro: string;
+    webSearch: { title: string; note: string };
+    quality: { title: string; rules: string[] };
+    safety: { title: string; count: string };
+    protection: { title: string; rule: string; locked: string };
+    off: string;
+    /** Group count chip: "1 off". */
+    groupOff: string;
+    banner: string;
+    bannerDetail: string;
+    turnAllOn: string;
   };
   docs: {
     usingLabel: string;
@@ -160,6 +178,14 @@ export type LandingContent = {
     getStarted: string;
     home: string;
   };
+  /** "Bring your own model": where the model can run, and Model Test. */
+  models: {
+    eyebrow: string;
+    title: string;
+    subtitle: string;
+    items: { id: string; title: string; description: string; chip: string; icon: string }[];
+    test: { title: string; description: string; chip: string; link: LandingLink };
+  };
   features: {
     eyebrow: string;
     title: string;
@@ -179,6 +205,17 @@ export type LandingContent = {
     stats: LandingStat[];
     stack: LandingStackLayer[];
     note: string;
+  };
+  /** Setup band: the README commands, word for word. */
+  setup: {
+    eyebrow: string;
+    title: string;
+    subtitle: string;
+    /** Terminal lines exactly as README.md gives them. */
+    commands: { command: string; comment: string }[];
+    more: string;
+    moreCommands: string[];
+    link: LandingLink;
   };
   cta: {
     title: string;

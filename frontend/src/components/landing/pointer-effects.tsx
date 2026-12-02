@@ -3,7 +3,6 @@
 import {
   motion,
   useMotionValue,
-  useReducedMotion,
   useSpring,
   useTransform,
   type MotionValue,
@@ -11,6 +10,7 @@ import {
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { usePerfTier } from "@/lib/performance";
 import { cn } from "@/lib/utils";
+import { useReducedAfterHydration } from "./typewriter";
 
 /** True only on devices with a real mouse/trackpad (no touch-only screens). */
 function useFinePointer() {
@@ -32,7 +32,7 @@ function useFinePointer() {
 export function CursorSpotlight() {
   const full = usePerfTier() === "full";
   const fine = useFinePointer() && full;
-  const reduce = useReducedMotion();
+  const reduce = useReducedAfterHydration();
   const x = useMotionValue(-1000);
   const y = useMotionValue(-1000);
   const sx = useSpring(x, { stiffness: 140, damping: 22, mass: 0.6 });
@@ -90,7 +90,7 @@ export function TiltOnPointer({
 }) {
   const full = usePerfTier() === "full";
   const fine = useFinePointer() && full;
-  const reduce = useReducedMotion();
+  const reduce = useReducedAfterHydration();
   const ref = useRef<HTMLDivElement>(null);
   const px = useMotionValue(0);
   const py = useMotionValue(0);
@@ -142,7 +142,7 @@ export function Magnetic({
   className?: string;
 }) {
   const fine = useFinePointer();
-  const reduce = useReducedMotion();
+  const reduce = useReducedAfterHydration();
   const x = useMotionValue(0);
   const y = useMotionValue(0);
   const sx: MotionValue<number> = useSpring(x, { stiffness: 260, damping: 18 });

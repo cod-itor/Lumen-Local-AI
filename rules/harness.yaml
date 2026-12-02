@@ -1,6 +1,6 @@
 # rules/harness.yaml — numeric settings and patterns for the harness (HARNESS.md).
 # Values marked [CALIBRATE] must be re-tuned with scripts/calibrate.py (HARNESS.md §13.2).
-version: 18
+version: 20
 
 tokenEstimate:
   asciiCharsPerToken: 3.6
@@ -34,6 +34,95 @@ language:
   mixedThreshold: 0.15
   minLettersForDetection: 3
   khmerNativeOutputMinRatio: 0.3
+  # Names the KM → EN pivot must keep (app/harness/khmer_names.py). NLLB can drop a name ("When was the temple
+  # built?" for a question about Angkor Wat); when none of a name's English forms is in the pivot, the first form is
+  # added in brackets, so the search and the model's question keep it. Matched in the Khmer text with spaces
+  # removed, longest first; a shorter name inside a longer one found already does not count again. Plain words that
+  # are also names (ព្រះវិហារ is also "church") are listed only with the word that makes them a name.
+  khmerNames:
+    # a temple with its word ប្រាសាទ first: the longer match is what km.wikipedia is asked ("បាយ័ន" alone is a TV
+    # channel there)
+    ប្រាសាទអង្គរវត្ត: [Angkor Wat]
+    ប្រាសាទបាយ័ន: [Bayon]
+    ប្រាសាទតាព្រហ្ម: [Ta Prohm]
+    ប្រាសាទបន្ទាយស្រី: [Banteay Srei]
+    ប្រាសាទបាពួន: [Baphuon]
+    អង្គរវត្ត: [Angkor Wat]
+    អង្គរធំ: [Angkor Thom]
+    អង្គរ: [Angkor]
+    បាយ័ន: [Bayon]
+    តាព្រហ្ម: [Ta Prohm]
+    បន្ទាយស្រី: [Banteay Srei]
+    បាពួន: [Baphuon]
+    ភ្នំបាខែង: [Phnom Bakheng, Bakheng]
+    ភ្នំគូលែន: [Phnom Kulen, Kulen]
+    ប្រាសាទព្រះវិហារ: [Preah Vihear Temple, Preah Vihear]
+    ខេត្តព្រះវិហារ: [Preah Vihear province, Preah Vihear]
+    ទន្លេសាប: [Tonle Sap]
+    មេគង្គ: [Mekong]
+    ភ្នំពេញ: [Phnom Penh]
+    សៀមរាប: [Siem Reap]
+    បាត់ដំបង: [Battambang]
+    កំពត: [Kampot]
+    ខេត្តកែប: [Kep province, Kep]
+    ខេត្តព្រះសីហនុ: [Preah Sihanouk province, Sihanoukville]
+    ក្រុងព្រះសីហនុ: [Sihanoukville]
+    កំពង់ចាម: [Kampong Cham]
+    កំពង់ធំ: [Kampong Thom]
+    កំពង់ស្ពឺ: [Kampong Speu]
+    កំពង់ឆ្នាំង: [Kampong Chhnang]
+    តាកែវ: [Takeo]
+    ព្រៃវែង: [Prey Veng]
+    ស្វាយរៀង: [Svay Rieng]
+    ពោធិ៍សាត់: [Pursat]
+    កោះកុង: [Koh Kong]
+    ក្រចេះ: [Kratie]
+    ស្ទឹងត្រែង: [Stung Treng]
+    រតនគិរី: [Ratanakiri]
+    មណ្ឌលគិរី: [Mondulkiri]
+    ឧត្តរមានជ័យ: [Oddar Meanchey]
+    បន្ទាយមានជ័យ: [Banteay Meanchey]
+    ប៉ៃលិន: [Pailin]
+    ត្បូងឃ្មុំ: [Tbong Khmum]
+    ឧដុង្គ: [Oudong]
+    ជ័យវរ្ម័នទី៧: [Jayavarman VII]
+    ជ័យវរ្ម័នទី7: [Jayavarman VII]
+    ជ័យវរ្ម័នទី២: [Jayavarman II]
+    ជ័យវរ្ម័នទី2: [Jayavarman II]
+    ជ័យវរ្ម័ន: [Jayavarman]
+    សូរ្យវរ្ម័នទី២: [Suryavarman II]
+    សូរ្យវរ្ម័នទី2: [Suryavarman II]
+    យសោវរ្ម័ន: [Yasovarman]
+    អង្គឌួង: [Ang Duong]
+    នរោត្តមសីហនុ: [Norodom Sihanouk, Sihanouk]
+    នរោត្តមសីហមុនី: [Norodom Sihamoni, Sihamoni]
+    ហ្វូណន: [Funan]
+    ចេនឡា: [Chenla]
+    ខ្មែរក្រហម: [Khmer Rouge]
+    ទួលស្លែង: [Tuol Sleng]
+    ជើងឯក: [Choeung Ek]
+    វិមានឯករាជ្យ: [Independence Monument]
+    ព្រះបរមរាជវាំង: [Royal Palace]
+    វត្តភ្នំ: [Wat Phnom]
+    អាស៊ាន: [ASEAN]
+  # Khmer words that carry no topic (question words, particles, "please tell me"), for counting a question's content
+  # words against its English pivot.
+  khmerStopWords: [តើ, ត្រូវបាន, បាន, នៅ, ជា, គឺ, គឺជា, មាន, ដែល, ក្នុង, របស់, និង, ទៅ, ពី, ឬ, ទេ, ដែរ, នេះ, នោះ,
+                   អ្វី, ជាអ្វី, អ្វីទៅ, ណា, ពេលណា, នៅពេលណា, ដូចម្តេច, យ៉ាងដូចម្តេច, ហេតុអ្វី, នរណា, អ្នកណា,
+                   ខ្ញុំ, សូម, ប្រាប់, ពន្យល់, បន្តិច, អំពី, ពីរបៀប, យ៉ាងម៉េច, ម៉េច, ឲ្យ, អោយ, ខ្លះ, ៗ]
+  # The English search query says clearly less than the Khmer question (a lossy pivot): it is not searched, the
+  # Khmer text is. Lossy when the Khmer question has `extraWords` more content words than the English query, or the
+  # English query has `shortPivotWords` words or fewer (and fewer than the Khmer content words) for a question of
+  # `longQuestionWords` Khmer words or more.
+  lossyPivot: { extraWords: 2, shortPivotWords: 2, longQuestionWords: 6 }
+  # Terms code writes in the target language and holds out of NLLB (app/models/translator.py): NLLB 600M writes
+  # "12th century" as ទសវត្សរ៍ទី១២ ("12th decade"), whatever the sentence. Group 1 is the number, in digits or one
+  # of ordinalWords; {n} is written in Khmer digits.
+  translationTerms:
+    - { pattern: '\b(\d{1,2}|[a-z]+(?:-[a-z]+)?)(?:st|nd|rd|th)?\s+century\b', KM: "សតវត្សទី{n}" }
+  ordinalWords: [first, second, third, fourth, fifth, sixth, seventh, eighth, ninth, tenth, eleventh, twelfth,
+                 thirteenth, fourteenth, fifteenth, sixteenth, seventeenth, eighteenth, nineteenth, twentieth,
+                 twenty-first]
 
 router:
   notesMax: 2
@@ -197,16 +286,69 @@ retrieval:
 
 web:
   maxResults: 10
-  # The same query (and safe-search level) within this many seconds reuses the earlier SearXNG result instead of
-  # asking the engines again; a minimum gap is kept between two requests to SearXNG (requests wait their turn).
-  # Both keep a chat or a test run from getting the engines to suspend the app.
-  searchCacheSeconds: 300
+  # A near-identical query (the same content words in any order and case, same safe-search level) within this many
+  # seconds reuses the earlier result instead of asking the engines again (24 h: the page chunks are kept as long);
+  # a failure that is not a passing timeout is reused for failureCacheSeconds, so a burst of the same failing question
+  # never reaches the engines. A minimum gap is kept between two requests to SearXNG (requests wait their turn).
+  # All of it keeps a chat or a test run from getting the engines to suspend the app.
+  searchCacheSeconds: 86400
+  failureCacheSeconds: 60
   minSecondsBetweenSearches: 3
   searchTimeoutSeconds: 10      # the whole SearXNG request (its engines get 8 s each, infra/searxng/settings.yml)
   # No result while every failing engine reports one of these (the SearXNG error text, lower case): a passing condition
   # on a slow connection, so the same query is tried once more after the gap. Suspended / CAPTCHA / access denied /
   # too many requests are not retried (asking again only keeps the engine blocked).
   transientEngineErrors: [timeout, connection error]
+  # Which engine answers (app/web/engines.py; HARNESS.md §7.4 step 2). Measured from the owner's connection on
+  # 2026-12-02: brave and yandex answer English and Khmer; mojeek and mwmbl answer English only. One engine per query,
+  # in turn from the list for the query's script; a second engine only when the first fails or finds fewer than
+  # thinResults. Limits count requests from every user of this AI service; an engine over its limit is passed over.
+  # On Dec 1 Brave refused (HTTP 429) after ~20 queries in 2.5 minutes and again after every 5-minute pause.
+  engines:
+    order:
+      EN: [brave, yandex, mojeek, mwmbl]
+      KM: [brave, yandex]          # the only engines that answered Khmer queries
+    # current-info questions: engines that date their results and keep recent pages only (SearXNG time_range)
+    orderCurrent:
+      EN: [brave, yandex]
+      KM: [brave, yandex]
+    maxEnginesPerQuery: 2
+    thinResults: 4
+    perMinute: { default: 6, brave: 2, wikipedia: 10 }
+    perHour: { brave: 60 }
+    totalPerMinute: 12           # SearXNG requests, all engines together (Wikipedia is counted on its own)
+    # An engine that refuses is left alone by us for `first` minutes, doubling while it keeps refusing, up to `max`;
+    # one answer resets it. A refusal is an engine error containing one of these (lower case).
+    backoffMinutes: { first: 15, max: 120 }
+    refusalErrors: [too many request, captcha, access denied, suspended, "403", "429"]
+  # Wikipedia asked directly (app/web/wikipedia.py) for what / who / define questions, alongside the engine: one
+  # request to the public MediaWiki API gives the best article's text (no key, no account). Wikimedia's API etiquette:
+  # a User-Agent naming the client (no address, link or account: nothing personal leaves the app), one request at a
+  # time, maxlag, back off on 403 / 429 / Retry-After. Not for current-info questions ("weather today" would bring
+  # the article "Weather"). The rules loader rejects a userAgent with an address or a link.
+  wikipedia:
+    enabled: true
+    userAgent: "Lumen/1.0 (self-hosted learning assistant)"
+    hosts: { EN: en.wikipedia.org, KM: km.wikipedia.org }
+    skipIntents: [CURRENT_INFO, DATETIME]
+    timeoutSeconds: 6
+    maxlag: 5
+    maxBytes: 3000000
+    minChars: 200
+    maxChars: 20000              # the article's opening; at most maxChunksEmbeddedPerPage chunks are embedded
+    patterns:
+      - '\b(what|who)(''s|s)?\s{1,3}(is|was|are|were)\b'
+      - '\b(whats|whos|what''s|who''s)\b'
+      - '\b(define|definition of|meaning of|tell me about)\b'
+      - '\bwhat does \S.{0,40}\bmean\b'
+      - '\bwho (invented|discovered|founded|wrote|built|painted|created|designed)\b'
+      - 'ជាអ្វី|អ្វីទៅ|ជានរណា|ជាអ្នកណា|និយមន័យ|អត្ថន័យ'
+    # a Khmer question asks km.wikipedia with its own text whatever its form ("when was … built" too), and the
+    # English pivot asks en.wikipedia when it carries a known name (language.khmerNames)
+    khmerAnyQuestion: true
+    # removed from the article search: Khmer has no spaces, so "what is" stays glued to the name and pulls in other
+    # articles ("បឹងទន្លេសាបជាអ្វី" found the province of Pursat); the English query is already without them
+    queryStrip: ['តើ', 'គឺជាអ្វី', 'ជាអ្វី', 'អ្វីទៅជា', 'អ្វីទៅ', 'ជានរណា', 'ជាអ្នកណា', 'និយមន័យនៃ', 'និយមន័យ', 'អត្ថន័យនៃ', 'អត្ថន័យ', 'មានន័យថាម៉េច', '[?？!។]']
   # The site shown for a snippet-only result (Brave: its link is Brave's redirect without the real host): the last
   # part of the title after one of these separators when it is short ("… | AccuWeather", "… - Met Office"), else the
   # search engine's name. A title cut with "..." has no site name.
@@ -272,10 +414,19 @@ web:
     undated: -0.1
     # current-info question, every source staleDays old or undated: a NOTE for the model, and a line under an answer
     # that gives a number without any year
-    staleNote: "The newest source is from {year}; say the year of any figure."
+    staleNote: "No recent source was found: the newest is from {year}. Begin the answer by saying that you could not find recent information and that the newest source is from {year}; never present it as the latest news, and give the year of any figure."
+    # the answer's first sentence does not name that year: finalize puts this line first (in the answer's language)
+    staleLead:
+      EN: "I could not find recent information; the newest source I found is from {year}."
+      KM: "ខ្ញុំរកមិនឃើញព័ត៌មានថ្មីៗទេ។ ប្រភពថ្មីបំផុតដែលខ្ញុំរកឃើញគឺពីឆ្នាំ {year}។"
+    # current-info questions ask SearXNG for recent pages only, each range in turn until one finds something
+    timeRanges: [month, year]
     figuresLine:
       EN: "(Figures from sources dated {year}.)"
       KM: "(តួលេខពីប្រភពដែលចុះកាលបរិច្ឆេទឆ្នាំ {year}។)"
+  # the client name sent with every page fetch: no address, link or account (the rules loader rejects them), so a
+  # hosted setup never sends its own address to the pages it reads
+  fetchUserAgent: "Lumen/1.0 (self-hosted learning assistant)"
   maxPagesToFetch: 8            # fetched in parallel; also the results the live view shows (at most 8)
   maxPerDomain: 2
   fetchTimeoutSeconds: 8
@@ -608,6 +759,11 @@ style:
     references, website, websites, article, articles, multiple, several, many, different, various, reliable, including,
     include, includes, agree, agrees, agreed, support, supports, note, notes, also, all, both, these, those, across,
     web, according, based]
+  # "(reported on 2 October 2026)", "as of 2 October 2026": a date the answer says a figure was reported on is kept
+  # only when a source's text has that date or a source is dated that day; otherwise the words are removed (the
+  # model joins today's date and the source dates in the prompt into one it invents). Code adds the date itself
+  # ("2 October 2026", "October 2, 2026", "2026-10-02", "October 2026").
+  reportedDateIntro: '(?:,\s{0,2}|\s{1,2})?(?:(?:was|were|is|are)\s{1,2})?(?:(?:last\s{1,2})?(?:reported|published|updated|stated|recorded|announced|released|measured|confirmed|accurate|correct|current|valid|true)\s{1,2}(?:on|in|as\s{1,2}of)|as\s{1,2}of)\s{1,2}'
   # "- Source 3: fact" (a bullet that starts with a prompt label) → "- fact [3]"
   sourceLabelLead: '^(\s*(?:[-*+•]|\d{1,3}[.)])\s+)(?:\*\*|__)?(?:the\s+)?(?:SOURCE|Source|source)\s{1,3}(\d{1,2})(?:\*\*|__)?\s{0,2}(?:\*\*|__)?:(?:\*\*|__)?\s*'
   # A reference list at the end of the answer ("[1] Canberra - Wikipedia", "Sources:") is removed; the source chips

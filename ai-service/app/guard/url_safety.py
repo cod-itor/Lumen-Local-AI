@@ -132,6 +132,7 @@ class Fetched:
     content_type: str
     charset: str | None
     body: bytes
+    retry_after: str | None = None  # the Retry-After header, when the site sent one (429 / 503)
 
 
 _REDIRECTS = (301, 302, 303, 307, 308)
@@ -182,7 +183,14 @@ async def safe_get(
                         buf += part
                         if len(buf) > max_bytes:
                             raise UrlBlocked("TOO_LARGE")
-                    return Fetched(current, resp.status_code, ctype, resp.charset_encoding, bytes(buf))
+                    return Fetched(
+                        current,
+                        resp.status_code,
+                        ctype,
+                        resp.charset_encoding,
+                        bytes(buf),
+                        resp.headers.get("retry-after"),
+                    )
             raise UrlBlocked("TOO_MANY_REDIRECTS")
 
     try:

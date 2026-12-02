@@ -9,6 +9,7 @@ there is no fallback to the chat model (it writes poor Khmer and the user would 
 from __future__ import annotations
 
 import asyncio
+import functools
 import hashlib
 import logging
 import re
@@ -30,6 +31,33 @@ _CACHE_SIZE = 2000
 _LOCK = asyncio.Lock()
 _KM_GAP = re.compile(r"(?<=[\u1780-\u17ff])[ \u200b]+(?=[\u1780-\u17ff])")
 
+# Characters NLLB's SentencePiece vocabulary does not have: each would decode as "⁇" (checked with the tokenizer:
+# en dash, em dash and curly quotes; "×", "²", "°", "≈" and "→" are known). They are written plainly before translating.
+_DIGIT_DASH = re.compile(r"(?<=\d)\s*[\u2013\u2014]\s*(?=\d)")  # "2,500–3,000" → "2,500-3,000"
+_PLAIN = str.maketrans({"\u2013": " - ", "\u2014": " - ", "\u2018": "'", "\u2019": "'", "\u201c": '"', "\u201d": '"'})
+UNKNOWN = "\u2047"  # how SentencePiece decodes a piece it does not know
+_UNKNOWN_BETWEEN_DIGITS = re.compile(r"(?<=\d)[ \t]*\u2047[ \t]*(?=\d)")
+_UNKNOWN_ANY = re.compile(r"[ \t]*\u2047[ \t]*")
+_DOUBLE_SPACE = re.compile(r"(?<=\S) {2,}(?=\S)")
+
+
+def nllb_safe(text: str) -> str:
+    """The text with the characters NLLB cannot encode written plainly (a dash between numbers stays a range)."""
+    return _DOUBLE_SPACE.sub(" ", _DIGIT_DASH.sub("-", text).translate(_PLAIN))
+
+
+def drop_unknown(text: str) -> str:
+    """The last guard: no "⁇" ever reaches an answer (between numbers it was a range dash)."""
+    if UNKNOWN not in text:
+        return text
+
+    def fix(line: str) -> str:
+        indent = line[: len(line) - len(line.lstrip(" "))]
+        out = _UNKNOWN_ANY.sub(" ", _UNKNOWN_BETWEEN_DIGITS.sub("-", line))
+        return indent + _DOUBLE_SPACE.sub(" ", out).strip(" ")
+
+    return "\n".join(fix(line) if UNKNOWN in line else line for line in text.split("\n"))
+
 
 class _Nllb:
     def __init__(self) -> None:
@@ -41,7 +69,7 @@ class _Nllb:
         self.tr = ctranslate2.Translator(str(d), device="cpu", compute_type="int8")
 
     def translate(self, sentences: list[str], src: str, tgt: str) -> list[str]:
-        toks = [[CODES[src], *self.sp.encode(s, out_type=str), "</s>"] for s in sentences]
+        toks = [[CODES[src], *self.sp.encode(nllb_safe(s), out_type=str), "</s>"] for s in sentences]
         res = self.tr.translate_batch(
             toks,
             target_prefix=[[CODES[tgt]]] * len(toks),
@@ -50,7 +78,7 @@ class _Nllb:
             repetition_penalty=1.2,
             no_repeat_ngram_size=4,
         )
-        out = [self.sp.decode(r.hypotheses[0][1:]) for r in res]
+        out = [drop_unknown(self.sp.decode(r.hypotheses[0][1:])) for r in res]
         # NLLB writes a space between Khmer words; written Khmer has none.
         return [_KM_GAP.sub("", t) for t in out] if tgt == "KM" else out
 
@@ -192,11 +220,47 @@ _SENT = re.compile(r"(?<=[.!?])\s+|(?<=[។៕])\s*")
 _END = re.compile(r"([.!?។៕:;]+)\s*$")
 
 
+_KHMER_DIGITS = str.maketrans("0123456789", "០១២៣៤៥៦៧៨៩")
+
+
+def _terms(tgt: str) -> list[tuple[re.Pattern[str], str, dict[str, int]]]:
+    """language.translationTerms for this target language: (pattern, text with {n}, ordinal words)."""
+    try:
+        from app.state import rules
+
+        cfg = rules().harness.get("language") or {}
+    except RuntimeError:  # no rules loaded (a script): no terms
+        return []
+    words = {str(w).casefold(): i + 1 for i, w in enumerate(cfg.get("ordinalWords") or [])}
+    out = []
+    for t in cfg.get("translationTerms") or []:
+        if t.get(tgt):
+            out.append((_compiled(str(t["pattern"])), str(t[tgt]), words))
+    return out
+
+
+@functools.lru_cache(maxsize=32)
+def _compiled(pattern: str) -> re.Pattern[str]:
+    return re.compile(pattern, re.IGNORECASE)
+
+
+def _term_text(m: re.Match[str], template: str, words: dict[str, int], tgt: str) -> str | None:
+    raw = m.group(1)
+    n = int(raw) if raw.isdigit() else words.get(raw.casefold())
+    if n is None:
+        return None
+    return template.format(n=str(n).translate(_KHMER_DIGITS) if tgt == "KM" else n)
+
+
 async def translate_markdown(text: str, src: str, tgt: str) -> str | None:
-    """Translate Markdown keeping structure, code, URLs and citations. None if no translator is available."""
+    """Translate Markdown keeping structure, code, URLs and citations. None if no translator is available.
+    language.translationTerms ("12th century" → "សតវត្សទី១២") are written by code and held out of the model: NLLB
+    600M turns "century" into "decade"."""
     lines = text.split("\n")
+    terms = _terms(tgt)
     in_code = False
-    jobs: list[tuple[int, int, str, str, list[str], str]] = []  # (line, sentence index, prefix, body, keep, cites)
+    # (line, sentence index, prefix, body, held parts as (translated, original), cites)
+    jobs: list[tuple[int, int, str, str, list[tuple[str, str]], str]] = []
     pieces: dict[int, list[str]] = {}
     for li, raw in enumerate(lines):
         if _FENCE.match(raw.strip()):
@@ -211,13 +275,28 @@ async def translate_markdown(text: str, src: str, tgt: str) -> str | None:
         for si, s in enumerate(sents):
             cites = " ".join(f"[{m.group(1)}]" for m in _CITE.finditer(s))
             s = _CITE.sub("", s)
-            keep: list[str] = []
+            keep: list[tuple[str, str]] = []
 
-            def hold(m: re.Match[str], keep: list[str] = keep) -> str:
-                keep.append(m.group(0))
+            def hold(m: re.Match[str], keep: list[tuple[str, str]] = keep) -> str:
+                keep.append((m.group(0), m.group(0)))
                 return f"X{len(keep)}"
 
             s = _PROTECT.sub(hold, s)
+            for rx, template, words in terms:
+
+                def term(
+                    m: re.Match[str],
+                    keep: list[tuple[str, str]] = keep,
+                    template: str = template,
+                    words: dict[str, int] = words,
+                ) -> str:
+                    value = _term_text(m, template, words, tgt)
+                    if value is None:
+                        return m.group(0)
+                    keep.append((value, m.group(0)))
+                    return f"X{len(keep)}"
+
+                s = rx.sub(term, s)
             jobs.append((li, si, prefix, s, keep, cites))
     if not jobs:
         return text
@@ -227,9 +306,12 @@ async def translate_markdown(text: str, src: str, tgt: str) -> str | None:
     built: dict[int, list[str]] = {}
     for (li, _si, _prefix, s_src, keep, cites), t in zip(jobs, out, strict=True):
         ok = all(f"X{i + 1}" in t for i in range(len(keep)))
-        sent = t if ok else s_src  # a lost placeholder → keep this sentence in the source language
-        for i, val in enumerate(keep):
-            sent = sent.replace(f"X{i + 1}", val, 1)
+        # a lost placeholder → keep this sentence in the source language (its terms written back as they were)
+        sent = t if ok else s_src
+        for i, (val, orig) in enumerate(keep):
+            sent = sent.replace(f"X{i + 1}", val if ok else orig, 1)
+        if tgt == "KM":
+            sent = _KM_GAP.sub("", sent)  # "នៃ សតវត្សទី១២": a held term joins its Khmer neighbours
         if cites:
             m = _END.search(sent)
             sent = f"{sent[: m.start()]} {cites}{m.group(1)}" if m else f"{sent} {cites}"

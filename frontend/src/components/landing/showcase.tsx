@@ -6,7 +6,6 @@ import {
   motion,
   useInView,
   useMotionValue,
-  useReducedMotion,
 } from "motion/react";
 import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { Icon } from "@/components/icon";
@@ -18,6 +17,7 @@ import { EASE, Glow } from "./motion";
 import { TiltOnPointer } from "./pointer-effects";
 import { PreviewFrame } from "./preview-frame";
 import { SceneView, miniGlass, sceneDurations } from "./showcase-scenes";
+import { useReducedAfterHydration } from "./typewriter";
 
 /** Window (camera viewport) size inside the 1200×780 preview canvas. */
 const CW = 1180;
@@ -39,11 +39,12 @@ type Shot = { fit: string[]; max: number } | null;
 const ASK: Shot = { fit: ["composer"], max: 1.6 };
 const ANSWER: Shot = { fit: ["column"], max: 1.6 };
 const OPENING: Shot[] = [ASK, ASK, ANSWER];
+const WITH_SOURCES: Shot = { fit: ["column", "c-sources"], max: 1.5 };
 const FOCUS: Record<ShowcaseScene["id"], Shot[]> = {
-  chat: [...OPENING, ANSWER, ANSWER, ANSWER, null],
-  learn: [...OPENING, ANSWER, ANSWER, ANSWER, null],
-  image: [...OPENING, ANSWER, ANSWER, ANSWER, null],
+  chat: [...OPENING, ANSWER, WITH_SOURCES, WITH_SOURCES, null],
   docs: [...OPENING, ANSWER, ANSWER, { fit: ["column", "d-viewer"], max: 1.5 }, { fit: ["d-viewer"], max: 1.6 }, null],
+  rules: [...OPENING, ANSWER, { fit: ["column", "r-panel", "r-shield"], max: 1.3 }, { fit: ["r-panel"], max: 1.4 }, null],
+  learn: [...OPENING, ANSWER, ANSWER, ANSWER, null],
 };
 /** Breathing room around a framed area (px, unzoomed); left leaves space for the pointer + caption. */
 const PAD = { l: 290, r: 40, t: 36, b: 48 };
@@ -51,10 +52,12 @@ type Aim = [target: string, mode: "click" | "hover" | "block" | "travel"];
 /** Demo pointer per step (it carries the caption). Missing = stays put. */
 const OPEN_AIM: Record<number, Aim> = { 0: ["send", "hover"], 1: ["send", "click"], 2: ["thread", "block"] };
 const CURSOR: Record<ShowcaseScene["id"], Record<number, Aim>> = {
-  chat: { ...OPEN_AIM, 3: ["c-intro", "block"], 4: ["c-bullets", "block"], 5: ["c-code", "block"] },
-  learn: { ...OPEN_AIM, 3: ["l-path", "block"], 4: ["l-option", "hover"], 5: ["l-option", "click"] },
-  image: { ...OPEN_AIM, 3: ["i-approve", "hover"], 4: ["i-approve", "click"], 5: ["i-grid", "block"] },
+  chat: { ...OPEN_AIM, 3: ["c-search", "block"], 4: ["c-intro", "block"], 5: ["c-bullets", "block"] },
   docs: { ...OPEN_AIM, 3: ["d-files", "block"], 4: ["d-answer", "block"], 5: ["d-viewer", "block"], 6: ["d-highlight", "block"] },
+  // "travel": the pointer moves, then clicks as it lands (the scene times the panel and the switch to that click).
+  // On the hold the pointer steps to the panel's edge, so its caption no longer covers the switch it turned off.
+  rules: { ...OPEN_AIM, 3: ["r-bullets", "block"], 4: ["r-shield", "travel"], 5: ["r-switch", "travel"], 6: ["r-panel", "block"] },
+  learn: { ...OPEN_AIM, 3: ["l-path", "block"], 4: ["l-option", "hover"], 5: ["l-option", "click"] },
 };
 
 /** Gentle ease-in-out for every camera and pointer move. */
@@ -89,8 +92,8 @@ function measureAll(layer: HTMLElement, scene: string, names: string[]) {
 }
 
 /**
- * Product demo under the hero. Plays by itself: each workspace (chat →
- * learning path → image → documents) types its prompt, sends it and gets the
+ * Product demo under the hero. Plays by itself: each workspace (chat with web
+ * search → documents → rules → learning path) types its prompt, sends it and gets the
  * answer back while a camera zooms onto whatever is happening, then moves on.
  */
 export function Showcase({ preview, showcase }: { preview: LandingPreview; showcase: LandingShowcase }) {
@@ -100,7 +103,7 @@ export function Showcase({ preview, showcase }: { preview: LandingPreview; showc
   const [{ active, step }, setState] = useState({ active: 0, step: 0 });
   const scene = showcase.scenes[active];
   const durations = useMemo(() => sceneDurations(scene), [scene]);
-  const reduce = useReducedMotion() ?? false;
+  const reduce = useReducedAfterHydration();
   const onScreen = useInView(frame, { amount: 0.3 });
   const pageVisible = usePageVisible();
   const running = onScreen && pageVisible;
@@ -519,8 +522,8 @@ function Window({
   );
 }
 
-type SidebarKind = "chat" | "documents" | "image";
-const SIDEBAR_KIND: SidebarKind[] = ["chat", "documents", "image"];
+type SidebarKind = "chat" | "documents";
+const SIDEBAR_KIND: SidebarKind[] = ["chat", "documents"];
 
 /** Mini copy of the app sidebar; its body follows the open workspace tab, like the real app. */
 function Sidebar({
@@ -568,7 +571,6 @@ function Sidebar({
           >
             {kind === "chat" && <ChatSidebarBody p={p} nav={nav} recent={recent} />}
             {kind === "documents" && <DocumentsSidebarBody p={p} recent={recent} />}
-            {kind === "image" && <ImageSidebarBody p={p} recent={recent} />}
           </motion.div>
         </AnimatePresence>
       </div>
@@ -692,22 +694,6 @@ function DocumentsSidebarBody({ p, recent }: { p: LandingPreview; recent: string
       <SectionLabel>{m.recents}</SectionLabel>
       {p.documents.chats.map((c) => (
         <HistoryItem key={c} title={c} active={c === recent} />
-      ))}
-    </>
-  );
-}
-
-/** Figma "Left Sidebar · Image": new image, search, gallery, then recent image chats. */
-function ImageSidebarBody({ p, recent }: { p: LandingPreview; recent: string }) {
-  const m = useMessages().app.sidebar;
-  return (
-    <>
-      <NavRow icon="nav-plus" label={m.newImage} />
-      <NavRow icon="nav-search" label={m.search} />
-      <NavRow icon="img-images" label={m.generatedImages} />
-      <SectionLabel>{m.recents}</SectionLabel>
-      {p.images.recents.map((r) => (
-        <HistoryItem key={r} title={r} active={r === recent} />
       ))}
     </>
   );

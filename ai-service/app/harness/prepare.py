@@ -143,6 +143,7 @@ async def prepare(req: dict[str, Any]) -> AsyncIterator[Event]:
     model_input = original
     khmer_native = bool(profile.get("khmerNative"))
     translation_missing = False  # a Khmer question went to the model untranslated (finalize tells the user)
+    names_added: list[str] = []  # names the pivot dropped and code put back (language.khmerNames)
     if input_language in ("KM", "MIXED") and not khmer_native:  # P6 pivot KM → EN
         from app.models.translator import available as translation_available
         from app.models.translator import translate_markdown
@@ -152,7 +153,9 @@ async def prepare(req: dict[str, Any]) -> AsyncIterator[Event]:
             yield "status", {"stage": "TRANSLATING_INPUT"}
             pivot = await translate_markdown(original, "KM", "EN")
         if pivot and pivot.strip():
-            model_input = normalize(pivot, r.guardrails)
+            from app.harness.khmer_names import restore
+
+            model_input, names_added = restore(original, normalize(pivot, r.guardrails), r)
         else:
             translation_missing = pivot is None
     from app.guard.engine import check_input, redact_instructions, refusal_key
@@ -322,6 +325,7 @@ async def prepare(req: dict[str, Any]) -> AsyncIterator[Event]:
         "mode": mode.tag,
         "answerFormat": wanted_format,
         "translationMissing": translation_missing,
+        **({"pivotNamesAdded": names_added} if names_added else {}),
         **({"webOutcome": web_outcome} if web_asked else {}),
         **sw.report(),
         "metrics": {"estimatedPromptTokens": None, "topSim": None, "chunksUsed": 0, "abstainedBeforeModel": False},
@@ -426,7 +430,7 @@ async def prepare(req: dict[str, Any]) -> AsyncIterator[Event]:
             yield abstain("NO_EVIDENCE", "RAG")
             return
     elif pipeline == "WEB":  # P11 (HARNESS.md §7.4, §3.4)
-        from app.web.evidence import build_query, gather, search_results
+        from app.web.evidence import build_query, gather
 
         approved = (inp.get("approvedQuery") or "").strip()
         # A pure follow-up searches its topic again; a message that cannot stand alone is resolved against the topic
@@ -455,12 +459,51 @@ async def prepare(req: dict[str, Any]) -> AsyncIterator[Event]:
             context["webQuery"] = query
             yield "needs_approval", {"query": query, "context": context}
             return
-        from app.web.evidence import gather_stream, pick_pages, result_rows, simpler_query
+        from app.web.evidence import gather_stream, pick_pages, result_rows, search_plan, simpler_query
 
         live = eval_case is None  # Model Test cases: today's plain status events and abstains
         safesearch = int((r.harness["web"].get("safesearch") or {}).get(guard_profile, 1))
         retry_q = simpler_query(query, r) if live and not approved else None
         transient = [str(x).casefold() for x in r.harness["web"].get("transientEngineErrors") or []]
+        from app.web import wikipedia
+
+        # a what / who / define question also asks Wikipedia directly (live chat only)
+        lookup = live and any(wikipedia.wanted(t, routing.intents, r) for t in (model_input, original))
+        current = "CURRENT_INFO" in routing.intents  # recent pages, dated engines; freshness counts in the order
+        # A Khmer question (not a follow-up, not an edited query) is searched with its own text on the engines that
+        # handle Khmer, and km.wikipedia is asked with it; the English pivot is only a second query, on the same
+        # engines, and only when it does not say clearly less than the question (language.lossyPivot).
+        from app.harness import khmer_names
+
+        khmer_plan = (
+            live
+            and not approved
+            and input_language in ("KM", "MIXED")
+            and original != model_input
+            and question == model_input
+            and not force
+        )
+
+        def plan_for(q: str) -> tuple[list[dict[str, Any]], str]:
+            """(the queries to search, the query the chunks are ranked against)."""
+            if not khmer_plan:
+                return [{"query": q, "lookup": lookup}], q
+            km_q = " ".join(original.split())
+            known = khmer_names.names(original, r)  # Wikipedia is asked with the name itself when there is one
+            km_lookup: bool | str = wikipedia.wanted(km_q, routing.intents, r)
+            if km_lookup and known:
+                km_lookup = " ".join(km for km, _ in known)
+            steps: list[dict[str, Any]] = [{"query": km_q, "lookup": km_lookup, "lang": "KM"}]
+            thin = khmer_names.lossy(original, q, r)
+            context["webPivotLossy"] = thin
+            if not thin:
+                # en.wikipedia too for a what / who question, or one that carries a known name ("Angkor Wat")
+                en_lookup: bool | str = wikipedia.wanted(q, routing.intents, r)
+                if known and wikipedia.allowed(routing.intents, r):
+                    en_lookup = " ".join(forms[0] for _, forms in known if forms)
+                steps.append({"query": q, "lookup": en_lookup, "lang": "KM"})
+            return steps, (km_q if thin else q)
+
         timed_out = False
         for attempt in range(2):
             q = query
@@ -476,8 +519,12 @@ async def prepare(req: dict[str, Any]) -> AsyncIterator[Event]:
                 context.pop("webNote", None)
             yield "status", {"stage": "SEARCHING", **({"web": {"query": q}} if live else {})}
             found: list[dict[str, Any]] | None = None
+            asked: list[dict[str, Any]] = []  # which engine served the search (or was passed over, and why)
+            steps, rank_q = plan_for(q)
+            if khmer_plan:
+                context["webQueries"] = [x["query"] for x in steps]
             try:
-                found = await search_results(q, safesearch, r)
+                found = await search_plan(steps, safesearch, r, info=asked, current=current)
             except ServiceError as e:
                 if e.code != "WEB_UNAVAILABLE":
                     raise
@@ -491,8 +538,10 @@ async def prepare(req: dict[str, Any]) -> AsyncIterator[Event]:
                     timed_out = live and attempt == 0
                 elif e.extra.get("reason") == "ENGINES_REFUSING":
                     context["webNote"] = "ENGINES_REFUSING"  # SearXNG answered, its engines refused: its own note
+            finally:
+                if live:
+                    context.setdefault("webEngines", []).extend(asked)
             if found is not None:
-                current = "CURRENT_INFO" in routing.intents  # freshness counts when ordering the pages
                 today = _now(user)[0].date()
                 picked = pick_pages(found, r, current=current, today=today)
                 rows = result_rows(picked) if live else []
@@ -500,7 +549,7 @@ async def prepare(req: dict[str, Any]) -> AsyncIterator[Event]:
                 try:
                     if live:
                         stream = gather_stream(
-                            q, picked, r, drop_flagged="protect.prompt_injection" not in sw, today=today
+                            rank_q, picked, r, drop_flagged="protect.prompt_injection" not in sw, today=today
                         )
                         try:
                             async for kind, data in stream:
@@ -512,7 +561,12 @@ async def prepare(req: dict[str, Any]) -> AsyncIterator[Event]:
                             await stream.aclose()
                     else:
                         web = await gather(
-                            q, picked, r, picked=True, drop_flagged="protect.prompt_injection" not in sw, today=today
+                            rank_q,
+                            picked,
+                            r,
+                            picked=True,
+                            drop_flagged="protect.prompt_injection" not in sw,
+                            today=today,
                         )
                 except ServiceError as e:
                     # The pages could not be embedded (Ollama stopped mid-turn): a chat answer with the note.

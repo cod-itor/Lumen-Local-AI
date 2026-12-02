@@ -1,9 +1,20 @@
 "use client";
 
 import { motion, useInView, useReducedMotion } from "motion/react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { usePageVisible } from "@/lib/performance";
 import { cn } from "@/lib/utils";
+
+const noSubscribe = () => () => {};
+/**
+ * Reduced motion, but only once hydrated: the server cannot know the setting, so the first client render must match
+ * the server's (animated) markup; the full text then shows right after hydration.
+ */
+export function useReducedAfterHydration(): boolean {
+  const reduce = useReducedMotion();
+  const hydrated = useSyncExternalStore(noSubscribe, () => true, () => false);
+  return hydrated && !!reduce;
+}
 
 /** Split into user-perceived characters so Khmer clusters never break mid-glyph. */
 export function graphemes(text: string): string[] {
@@ -47,7 +58,7 @@ export function TypewriterLoop({
   className?: string;
   caretClassName?: string;
 }) {
-  const reduce = useReducedMotion();
+  const reduce = useReducedAfterHydration();
   const ref = useRef<HTMLSpanElement>(null);
   const onScreen = useInView(ref);
   const pageVisible = usePageVisible();
@@ -121,7 +132,7 @@ export function TypeOnce({
   className?: string;
   onDone?: () => void;
 }) {
-  const reduce = useReducedMotion();
+  const reduce = useReducedAfterHydration();
   const chars = useMemo(() => graphemes(text), [text]);
   const [count, setCount] = useState(0);
 
