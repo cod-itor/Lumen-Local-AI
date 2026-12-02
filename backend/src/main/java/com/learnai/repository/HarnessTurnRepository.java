@@ -65,4 +65,28 @@ public interface HarnessTurnRepository extends JpaRepository<HarnessTurn, UUID> 
                AND status IN ('PREPARING', 'AWAITING_APPROVAL', 'READY', 'GENERATING', 'FINALIZING')""",
             nativeQuery = true)
     List<UUID> findOpenByLockKey(String lockKey);
+
+    /** The page text and the person's own words a page turn keeps in its request (API_CONTRACT §6.13 Retention). */
+    String PAGE_TEXT_KEYS = """
+            request = request #- ARRAY['taskInput', 'text'] #- ARRAY['taskInput', 'anchor', 'quote']
+                   #- ARRAY['taskInput', 'before'] #- ARRAY['taskInput', 'after'] #- ARRAY['taskInput', 'instruction']
+                   #- ARRAY['taskInput', 'sectionHeading'] #- ARRAY['taskInput', 'section', 'about'],
+                   prepared_messages = NULL""";
+
+    /** Removed when the page is deleted. */
+    @Modifying
+    @Query(value = "UPDATE harness_turns SET " + PAGE_TEXT_KEYS
+            + " WHERE target_type = 'PAGE' AND target_id = :pageId", nativeQuery = true)
+    int clearPageText(UUID pageId);
+
+    /** The same, 7 days after a page turn ended. */
+    @Modifying
+    @Query(value = "UPDATE harness_turns SET " + PAGE_TEXT_KEYS + " " + """
+             WHERE target_type = 'PAGE' AND completed_at < :cutoff
+               AND (prepared_messages IS NOT NULL
+                    OR jsonb_exists_any(request -> 'taskInput',
+                                        ARRAY['text', 'before', 'after', 'instruction', 'sectionHeading'])
+                    OR jsonb_exists(request -> 'taskInput' -> 'anchor', 'quote')
+                    OR jsonb_exists(request -> 'taskInput' -> 'section', 'about'))""", nativeQuery = true)
+    int clearOldPageText(Instant cutoff);
 }

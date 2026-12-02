@@ -183,7 +183,8 @@ class StatusRelayTest {
         AppProperties props = props();
         TurnRunner runner = new TurnRunner(turns, mock(ChatRepository.class), mock(MessageRepository.class), store,
                 mock(TurnFinalizer.class), mock(TurnOutcomeService.class), new TurnRegistry(), ctx,
-                mock(HistoryBuilder.class), providers, ai, mock(MessageMapper.class), JSON, props, handlers);
+                mock(HistoryBuilder.class), providers, ai, mock(MessageMapper.class), JSON, props, handlers,
+                mock(PageLink.class), mock(com.learnai.service.PageService.class));
         HarnessTurn turn = HarnessTurn.builder().id(UUID.randomUUID()).userId(user).providerId(UUID.randomUUID())
                 .task(Task.TITLE).generation(GenerationSide.SERVER).status(TurnStatus.PREPARING)
                 .expiresAt(Instant.now().plusSeconds(600)).build();

@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useState } from "react";
 import { FeatureNotice } from "@/components/app/setup-notice";
+import { editAsPageBlock, useEditAsPage } from "@/components/pages/edit-as-page";
 import { Icon } from "@/components/icon";
 import { format } from "@/i18n/messages";
 import { useMessages } from "@/i18n/provider";
@@ -17,6 +18,8 @@ export function DocumentsHome() {
   const m = useMessages().app.documents.library;
   const docs = useDocuments();
   const meta = useMaterialMeta();
+  const im = useMessages().pages.importFile;
+  const asPage = useEditAsPage(null);
   const [over, setOver] = useState(false);
   const off = docs.unavailable !== null;
 
@@ -101,6 +104,21 @@ export function DocumentsHome() {
                     {m.cancel}
                   </button>
                 )}
+                {(() => {
+                  // Open a file as a page (s4 part D): PDFs and files not ready are greyed with their reason.
+                  const block = editAsPageBlock(d, im);
+                  return (
+                    <button
+                      type="button"
+                      disabled={asPage.busy || !!block}
+                      onClick={() => void asPage.run(d)}
+                      title={block ?? im.hint}
+                      className="rounded-full px-2.5 py-1 text-[12px] font-medium text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100 hover:bg-accent hover:text-foreground focus-visible:opacity-100 disabled:hover:bg-transparent disabled:group-hover:opacity-40"
+                    >
+                      {im.action}
+                    </button>
+                  );
+                })()}
                 <button
                   type="button"
                   onClick={() => void remove(d.id, d.filename)}
@@ -112,6 +130,12 @@ export function DocumentsHome() {
             );
           })}
         </ul>
+        {asPage.error && (
+          <p role="alert" className="text-center text-[12.5px] text-destructive">
+            {asPage.error}
+          </p>
+        )}
+        {asPage.dialog}
       </div>
     </div>
   );

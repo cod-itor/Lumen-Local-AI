@@ -7,7 +7,7 @@ import { useSyncExternalStore } from "react";
  * remounts. The open section lives in the address (`?settings=<section>`): reload keeps it, a link can open it, and
  * Back closes the dialog. `/settings` and `/settings/models` redirect here.
  */
-export const SETTINGS_SECTIONS = ["account", "models", "manage-models", "language", "appearance", "privacy", "about"] as const;
+export const SETTINGS_SECTIONS = ["account", "models", "manage-models", "language", "personalize", "appearance", "privacy", "about"] as const;
 export type SettingsSection = (typeof SETTINGS_SECTIONS)[number];
 /** "menu": opened without a section (a phone shows the section list first; a wide screen shows Account). */
 export type SettingsView = SettingsSection | "menu";

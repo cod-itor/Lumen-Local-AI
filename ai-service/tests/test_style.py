@@ -396,7 +396,8 @@ def test_enforce_word_limit_keeps_whole_sentences(rules):
     listed = "Tips:\n\n- one two three\n- four five six\n- seven eight nine"
     assert answer_format.enforce(listed, {"maxWords": 8}) == "Tips:\n\n- one two three\n- four five six"
     # a first sentence longer than the limit is still the best short answer
-    assert answer_format.enforce("One two three four five. Six.", {"maxWords": 3}) == "One two three four five."
+    # one sentence over the limit is cut within it (owner QA 2026-12-02: never more words than asked)
+    assert answer_format.enforce("One two three four five. Six.", {"maxWords": 3}) == "One two three."
 
 
 def test_enforce_lists(rules):
@@ -542,3 +543,20 @@ def test_restyle_is_fast_on_hostile_input(rules):
         t = time.monotonic()
         restyle(rules, text)
         assert time.monotonic() - t < 2.0, text[:20]
+
+
+@pytest.mark.parametrize(
+    ("text", "want"),
+    [
+        ("## False\n\nThe Great Wall is not visible from space [1].\n\n## Why\n\nIt is narrow [1].",
+         "False. The Great Wall is not visible from space [1].\n\n## Why\n\nIt is narrow [1]."),
+        ("### **Yes**\n\n- Water boils at 100 °C [1].", "Yes.\n\n- Water boils at 100 °C [1]."),
+        ("## Verdict: false\nIt is a myth [2].", "False. It is a myth [2]."),
+        ("## How it works\n\nText.", "## How it works\n\nText."),
+    ],
+)  # fmt: skip
+def test_a_verdict_is_never_the_opening_heading(text, want):
+    from app.state import rules
+
+    r = rules()
+    assert style.restyle(text, r.harness["style"], r.patterns) == want

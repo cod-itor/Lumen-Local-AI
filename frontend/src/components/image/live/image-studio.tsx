@@ -24,6 +24,7 @@ import { api, ApiError, jobRefusal, retryableRefusal } from "@/lib/api";
 import { useChatModel } from "@/lib/chat-model";
 import { followJob, useImages } from "@/lib/images";
 import { useOptionalStatus } from "@/lib/status";
+import { codeText, errorText } from "@/lib/error-text";
 import { cn } from "@/lib/utils";
 import { useLearnTask } from "@/components/learn/live/use-task";
 import type {
@@ -158,9 +159,9 @@ function Studio({ initialSession, onCreated }: { initialSession: string | null; 
       if (code === "NO_MODEL") return { kind: "error", text: m.noModel, retry: null };
       const setup = setupErrorText(msgs.app.setup, code, feature, reason, status);
       if (setup) return { kind: "error", text: setup, retry: retryableRefusal(code, reason) ? retry : null };
-      return { kind: "error", text: format(m.failed, { reason: message }), retry };
+      return { kind: "error", text: codeText(msgs.app, code, null, status), retry };
     },
-    [m, msgs.app.setup, status],
+    [m, msgs.app, status],
   );
 
   const ensureSession = async (request: string): Promise<string> => {
@@ -207,7 +208,7 @@ function Studio({ initialSession, onCreated }: { initialSession: string | null; 
       const sid = await ensureSession(request);
       await clarify(sid, request);
     } catch (e) {
-      setStep({ kind: "error", text: e instanceof ApiError ? e.message : String(e), retry: null });
+      setStep({ kind: "error", text: errorText(msgs.app, e, status), retry: null });
     }
   };
 
@@ -234,7 +235,7 @@ function Studio({ initialSession, onCreated }: { initialSession: string | null; 
       const text =
         setupErrorOf(msgs.app.setup, e, status) ??
         (e instanceof ApiError && e.code === "FEATURE_UNAVAILABLE" ? (label === "bg" ? bgOff : imagesOff) : null) ??
-        (e instanceof ApiError ? e.message : String(e));
+        errorText(msgs.app, e, status);
       setStep({ kind: "error", text, retry: null });
     }
   };

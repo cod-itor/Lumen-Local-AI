@@ -124,7 +124,7 @@ class RulesOffTurnTest {
     private TurnRunner runner() {
         return new TurnRunner(turns, chats, messages, store, mock(TurnFinalizer.class), mock(TurnOutcomeService.class),
                 new TurnRegistry(), ctx, mock(HistoryBuilder.class), providers, ai, mock(MessageMapper.class), JSON,
-                props(), handlers);
+                props(), handlers, mock(PageLink.class), mock(com.learnai.service.PageService.class));
     }
 
     private void stubRun(HarnessTurn t) {
@@ -182,7 +182,8 @@ class RulesOffTurnTest {
                 {"code":"INTERNAL_ERROR","message":"stop here","retryable":true}"""))));
         TurnRunner r = new TurnRunner(turns, chats, messages, store, mock(TurnFinalizer.class),
                 mock(TurnOutcomeService.class), new TurnRegistry(), ctx, historyOf(), providers, ai,
-                mock(MessageMapper.class), JSON, props(), handlers);
+                mock(MessageMapper.class), JSON, props(), handlers, mock(PageLink.class),
+                mock(com.learnai.service.PageService.class));
 
         r.run(t.getId(), handle());
 
@@ -241,7 +242,7 @@ class RulesOffTurnTest {
         when(turnRows.findForUpdate(t.getId())).thenReturn(Optional.of(t));
         when(chatRows.findForUpdate(chat.getId())).thenReturn(Optional.of(chat));
         when(rows.findById(question.getId())).thenReturn(Optional.of(question));
-        when(rows.save(any())).thenAnswer(i -> i.getArgument(0));
+        when(rows.saveAndFlush(any())).thenAnswer(i -> i.getArgument(0));
         when(rows.findByChatIdOrderByCreatedAtAsc(eq(chat.getId()), any(Limit.class))).thenReturn(List.of(question));
 
         new TurnStore(turnRows, chatRows, rows, mock(MessageMapper.class), JSON).applyMessage(t.getId(),
@@ -249,7 +250,7 @@ class RulesOffTurnTest {
                         null, MessageStatus.COMPLETE, null, null, null, null, "STOP", finalizeRulesOff), null);
 
         ArgumentCaptor<Message> saved = ArgumentCaptor.forClass(Message.class);
-        verify(rows, atLeastOnce()).save(saved.capture());
+        verify(rows, atLeastOnce()).saveAndFlush(saved.capture());
         return saved.getAllValues().stream().filter(m -> m.getRole() == MessageRole.ASSISTANT).findFirst()
                 .orElseThrow();
     }

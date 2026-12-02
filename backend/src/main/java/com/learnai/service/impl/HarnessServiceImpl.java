@@ -12,6 +12,7 @@ import com.learnai.dto.response.TurnResult;
 import com.learnai.entity.Chat;
 import com.learnai.entity.HarnessTurn;
 import com.learnai.entity.ModelProvider;
+import com.learnai.entity.PageDoc;
 import com.learnai.entity.UserSettings;
 import com.learnai.entity.enums.ProviderKind;
 import com.learnai.entity.enums.Tab;
@@ -29,6 +30,7 @@ import com.learnai.harness.task.TaskHandler;
 import com.learnai.harness.task.TaskHandlers;
 import com.learnai.repository.ChatRepository;
 import com.learnai.repository.HarnessTurnRepository;
+import com.learnai.repository.PageDocRepository;
 import com.learnai.service.HarnessService;
 import com.learnai.service.ProviderService;
 import lombok.RequiredArgsConstructor;
@@ -68,6 +70,7 @@ public class HarnessServiceImpl implements HarnessService {
     private final ExecutorService turnExecutor;
     private final ScheduledExecutorService sseHeartbeat;
     private final TaskHandlers handlers;
+    private final PageDocRepository pages;
 
     @Override
     public SseEmitter startTurn(UUID userId, HarnessTurnRequest r) {
@@ -91,6 +94,7 @@ public class HarnessServiceImpl implements HarnessService {
         UserSettings s = ctx.settings(userId);
         String outLang = r.outputLanguage() != null ? r.outputLanguage().name() : s.getOutputLanguage().name();
         if (handler == null) checkMessageFeatures(userId, r);
+        if (handler == null) checkPageLink(userId, r);
         TurnStore.Created created = handler == null ? store.createMessageTurn(userId, r, p, ttl(), outLang)
                 : store.createTaskTurn(userId, r, p, ttl(), handler.target(userId, r));
 
@@ -224,7 +228,19 @@ public class HarnessServiceImpl implements HarnessService {
      * refused either: web search is on by default, and the AI service answers such a turn as chat with a note
      * (`webOutcome` UNAVAILABLE).
      */
-    private void checkMessageFeatures(UUID userId, HarnessTurnRequest r) {
+    /** §6.13 "Chat link": EDIT needs the caller's page. */
+    private void checkPageLink(UUID userId, HarnessTurnRequest r) {
+        if (r.page() == null || !"EDIT".equals(r.page().mode())) return;
+        if (r.page().pageId() == null) throw ApiException.validation("page.pageId", "EDIT needs the page id.");
+        PageDoc page = pages.findByIdAndUserId(r.page().pageId(), userId)
+                .orElseThrow(() -> ApiException.notFound("page"));
+        Integer section = r.page().section();
+        if (section != null && section > PageMarkdown.sectionCount(page.getContent())) {
+            throw ApiException.validation("page.section", "page.section must be 0 to the page's section count.");
+        }
+    }
+
+        private void checkMessageFeatures(UUID userId, HarnessTurnRequest r) {
         Chat chat = r.chatId() == null ? null : chats.findByIdAndUserId(r.chatId(), userId).orElse(null);
         if (chat == null) return; // the store answers 400 / 404
         if (chat.getTab() == Tab.DOCS) features.requireIfKnown(AiFeatures.Feature.DOCUMENTS);

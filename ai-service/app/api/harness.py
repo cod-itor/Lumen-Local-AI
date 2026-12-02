@@ -10,13 +10,12 @@ from typing import Any
 from fastapi import APIRouter, Body, Depends
 from sse_starlette.sse import EventSourceResponse
 
-from app import features
 from app.auth import require_internal_token
 from app.config import get_settings
 from app.errors import ServiceError
 from app.harness.finalize import finalize
 from app.harness.prepare import prepare
-from app.models import ollama_runtime
+from app.models import host_models, ollama_runtime
 
 router = APIRouter(dependencies=[Depends(require_internal_token)])
 log = logging.getLogger("lumen.harness")
@@ -60,9 +59,11 @@ async def generate(body: dict[str, Any] = Body(...)) -> EventSourceResponse:  # 
         raise ServiceError("NOT_IMPLEMENTED", "Only HOST generation is available.", 501)
     if not body.get("messages") or not body.get("params"):
         raise ServiceError("VALIDATION_ERROR", "messages and params are required.", 400)
-    if not features.host_chat_switch(get_settings()):  # AI_PROFILE=lite or FEATURE_HOST_CHAT=false: never load one
-        raise features.unavailable("hostChat")
-    await features.require("hostChat")  # model not in Ollama's list → notInstalled; Ollama not answering → notRunning
+    model = str(target.get("model") or get_settings().ollama_chat_model)
+    body["target"] = {**target, "model": model}
+    # switched off → notInstalled; Ollama not answering → notRunning; this model not in Ollama's list → notInstalled
+    # with the model's name (the owner can pick any installed model)
+    await host_models.require(model, get_settings())
     return _sse(ollama_runtime.generate(body))  # Ollama failing during the answer: MODEL_UNAVAILABLE, as before
 
 

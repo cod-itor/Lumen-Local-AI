@@ -2,6 +2,7 @@ package com.learnai.scheduling;
 
 import com.learnai.harness.TurnOutcomeService;
 import com.learnai.repository.HarnessTurnRepository;
+import com.learnai.repository.PageProposalRepository;
 import com.learnai.repository.RefreshTokenRepository;
 import com.learnai.repository.TurnMetricsRepository;
 import lombok.RequiredArgsConstructor;
@@ -26,6 +27,7 @@ public class HousekeepingTasks {
     private final HarnessTurnRepository turns;
     private final TurnMetricsRepository metrics;
     private final RefreshTokenRepository refreshTokens;
+    private final PageProposalRepository pageProposals;
     private final TurnOutcomeService outcomes;
     private final TransactionTemplate tx;
 
@@ -62,6 +64,8 @@ public class HousekeepingTasks {
             turns.purgePreparedMessages(now.minus(Duration.ofDays(7)));
             metrics.deleteOlderThan(now.minus(Duration.ofDays(180)));
             refreshTokens.deleteExpired(now.minus(Duration.ofDays(30)));
+            pageProposals.deleteDecidedBefore(now.minus(Duration.ofDays(7))); // API_CONTRACT §4.13
+            turns.clearOldPageText(now.minus(Duration.ofDays(7))); // §6.13 Retention
         });
     }
 }

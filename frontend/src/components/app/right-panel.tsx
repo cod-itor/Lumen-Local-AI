@@ -34,7 +34,16 @@ export function ShellRightPanel({
   onClose,
   closeOnEscape = true,
   fit = false,
+  min = 280,
+  max = panelMax,
+  sheet = true,
 }: {
+  /** Smallest width in px when resizing (default 280). */
+  min?: number;
+  /** Largest width in px, read on each resize (default: min(900, 55 % of the window)). */
+  max?: () => number;
+  /** false: never a bottom sheet; below the desktop width the panel is not shown at all (the page panel). */
+  sheet?: boolean;
   /** Height follows the content (top-aligned, at most 60% of the window) instead of filling the column. */
   fit?: boolean;
   /** false: Escape does not close it (a panel that stays open while the person works, e.g. the chat's sources). */
@@ -59,11 +68,12 @@ export function ShellRightPanel({
   const rs = useResizableWidth({
     storageKey: `lumen:panel-width:${panelId ?? label}`,
     defaultWidth: width,
-    min: 280,
-    max: panelMax,
+    min,
+    max,
   });
 
   useEffect(() => {
+    if (!sheet) return;
     if (!isDesktop && open && onClose && !closedInitialMobile.current) {
       closedInitialMobile.current = true;
       onClose();
@@ -80,7 +90,7 @@ export function ShellRightPanel({
   }, [open, onClose, closeOnEscape]);
 
   if (!isDesktop) {
-    if (typeof document === "undefined") return null;
+    if (!sheet || typeof document === "undefined") return null;
     return createPortal(
       <AnimatePresence>
         {open && (

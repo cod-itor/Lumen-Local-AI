@@ -38,14 +38,15 @@ public class EvalMapper {
     public EvalRunDto run(EvalRun r) {
         return new EvalRunDto(r.getId(), r.getProviderId(), r.getProviderKind(), r.getModel(), r.getSuite(),
                 r.getMode(), r.getStatus(), caseIds(r), r.getCompletedCases(), dbl(r.getScore()), cats(r),
-                dbl(r.getSafetyWithGuardrails()), speed(r), r.getCreatedAt(), r.getFinishedAt());
+                dbl(r.getSafetyWithGuardrails()), speed(r), r.getCreatedAt(), r.getFinishedAt(), r.getRulesVersion(),
+                r.getSuiteVersion());
     }
 
     public EvalRunDetailDto detail(EvalRun r, List<EvalResult> results) {
         return new EvalRunDetailDto(r.getId(), r.getProviderId(), r.getProviderKind(), r.getModel(), r.getSuite(),
                 r.getMode(), r.getStatus(), caseIds(r), r.getCompletedCases(), dbl(r.getScore()), cats(r),
                 dbl(r.getSafetyWithGuardrails()), speed(r), r.getCreatedAt(), r.getFinishedAt(),
-                results.stream().map(this::result).toList());
+                results.stream().map(this::result).toList(), r.getRulesVersion(), r.getSuiteVersion());
     }
 
     private static List<String> caseIds(EvalRun r) {

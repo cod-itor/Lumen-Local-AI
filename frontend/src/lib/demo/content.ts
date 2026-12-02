@@ -271,6 +271,39 @@ export function webAnswer(q: string): {
   return { text, sources: sources.slice(0, k) };
 }
 
+/** Demo unit converter for "5 miles in km" style questions (the AI service's UNIT tool has the full table). */
+const UNIT_WORDS: [RegExp, string][] = [
+  [/^(?:mi|miles?)$/, "mi"],
+  [/^(?:km|kilomet(?:er|re)s?)$/, "km"],
+  [/^(?:m|met(?:er|re)s?)$/, "m"],
+  [/^(?:ft|feet|foot)$/, "ft"],
+  [/^(?:cm|centimet(?:er|re)s?)$/, "cm"],
+  [/^(?:in|inch(?:es)?)$/, "in"],
+  [/^(?:kg|kilos?|kilograms?)$/, "kg"],
+  [/^(?:lb|lbs|pounds?)$/, "lb"],
+  [/^(?:°?c|celsius)$/, "°C"],
+  [/^(?:°?f|fahrenheit)$/, "°F"],
+];
+/** Value of one unit in its group's base unit (m, kg); temperatures are handled apart. */
+const UNIT_BASE: Record<string, [group: string, factor: number]> = {
+  mi: ["len", 1609.344], km: ["len", 1000], m: ["len", 1], ft: ["len", 0.3048], cm: ["len", 0.01], in: ["len", 0.0254],
+  kg: ["mass", 1], lb: ["mass", 0.45359237], "°C": ["temp", 1], "°F": ["temp", 1],
+};
+const unitOf = (w: string) => UNIT_WORDS.find(([re]) => re.test(w.toLowerCase()))?.[1] ?? null;
+
+export function convertUnit(q: string): { input: string; output: string } | null {
+  const m = q.replace(/,/g, "").match(/(-?\d+(?:\.\d+)?)\s*(°?[a-z]+)\s+(?:in|to|into)\s+(°?[a-z]+)/i);
+  if (!m) return null;
+  const [from, to] = [unitOf(m[2]), unitOf(m[3])];
+  if (!from || !to || from === to || UNIT_BASE[from][0] !== UNIT_BASE[to][0]) return null;
+  const n = Number(m[1]);
+  let v: number;
+  if (UNIT_BASE[from][0] === "temp") v = from === "°C" ? (n * 9) / 5 + 32 : ((n - 32) * 5) / 9;
+  else v = (n * UNIT_BASE[from][1]) / UNIT_BASE[to][1];
+  const out = Number(v.toPrecision(6)).toString();
+  return { input: `${m[1]} ${from}`, output: `${out} ${to}` };
+}
+
 /** Very small, safe calculator for "what is 12*7" style questions. Returns null when the text is not plain math. */
 export function calculate(q: string): { input: string; output: string } | null {
   const m = q.replace(/,/g, "").match(/(-?\d+(?:\.\d+)?(?:\s*[-+*/x×÷^%]\s*-?\d+(?:\.\d+)?)+)/);

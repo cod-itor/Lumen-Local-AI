@@ -28,6 +28,8 @@ import java.util.concurrent.TimeoutException;
 @Component
 public class AiServiceClient {
 
+    /** NLLB on the CPU: a long text takes many seconds (s3 plan check: at least 120 s). */
+    static final Duration TRANSLATE_TIMEOUT = Duration.ofSeconds(120);
     private static final ParameterizedTypeReference<ServerSentEvent<String>> SSE =
             new ParameterizedTypeReference<>() {};
 
@@ -92,6 +94,50 @@ public class AiServiceClient {
     public JsonNode guardCheck(String text, String kind, String profile) {
         ObjectNode body = json.createObjectNode().put("text", text).put("kind", kind).put("profile", profile);
         return postJson("/guard/check", body, Duration.ofSeconds(15));
+    }
+
+    /** Pages: the writing plan of a brief, with the input guard's verdict (API_CONTRACT §6.13 internal). */
+    public JsonNode pagesPlan(JsonNode req) {
+        return postJson("/pages/plan", req, Duration.ofSeconds(cfg.prepareTimeoutS()));
+    }
+
+    /** Pages: what the model may write in one turn; {@code available} false when it cannot write pages. */
+    public JsonNode pagesLimits(JsonNode req) {
+        return postJson("/pages/limits", req, Duration.ofSeconds(5));
+    }
+
+    /**
+     * Pages: a .docx upload as Markdown, {@code {markdown, lost}}; {@code path} is relative to STORAGE_DIR. Errors
+     * DOCX_UNREADABLE and DOCX_TOO_LARGE keep their code (the caller answers 415 / 413).
+     */
+    public JsonNode docxImport(String path) {
+        return postJson("/pages/docx-import", json.createObjectNode().put("path", path), Duration.ofSeconds(60));
+    }
+
+    /** Pages: a page as a Word file; {@code sources} is {@code [{n, title, url}]}. */
+    public byte[] docxExport(String title, String markdown, JsonNode sources) {
+        ObjectNode body = json.createObjectNode().put("title", title).put("markdown", markdown);
+        body.set("sources", sources);
+        return web.post().uri("/pages/docx-export").contentType(MediaType.APPLICATION_JSON)
+                .bodyValue(json.writeValueAsString(body))
+                .retrieve().bodyToMono(byte[].class)
+                .timeout(Duration.ofSeconds(60)).onErrorMap(this::map).block();
+    }
+
+    /**
+     * POST /translate: Markdown-safe EN ↔ KM machine translation (NLLB, CPU: up to 6000 characters can take long),
+     * {@code {text}}. A translator that is installed but failed to load (MODEL_UNAVAILABLE) is reported as the
+     * feature not running: 503 FEATURE_UNAVAILABLE {feature:'translation', reason:'notRunning'}, retryable.
+     */
+    public JsonNode translate(String text, String source, String target) {
+        ObjectNode body = json.createObjectNode().put("text", text).put("source", source).put("target", target);
+        try {
+            return postJson("/translate", body, TRANSLATE_TIMEOUT);
+        } catch (AiServiceException e) {
+            if (!"MODEL_UNAVAILABLE".equals(e.getCode())) throw e;
+            throw new AiServiceException(HttpStatus.SERVICE_UNAVAILABLE, "FEATURE_UNAVAILABLE", e.getMessage(), true,
+                    AiFeatures.details("translation", AiFeatures.NOT_RUNNING));
+        }
     }
 
     /** GET /rules/catalog: every harness rule with its group, EN/KM title and description, and whether it is locked. */

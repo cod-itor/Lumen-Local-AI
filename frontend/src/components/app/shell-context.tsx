@@ -46,7 +46,7 @@ export function useIsDesktop() {
 
 export function sectionOf(pathname: string): AppSection {
   const seg = pathname.split("/")[1];
-  return seg === "documents" || seg === "image" || seg === "learn" ? seg : "chat";
+  return seg === "documents" || seg === "image" || seg === "learn" || seg === "pages" ? seg : "chat";
 }
 
 export function ShellProvider({ children }: { children: React.ReactNode }) {
@@ -64,7 +64,7 @@ export function ShellProvider({ children }: { children: React.ReactNode }) {
   if (pathname !== seenPath) {
     setSeenPath(pathname);
     const section = sectionOf(pathname);
-    const tab = section === "learn" ? "chat" : section;
+    const tab = section === "learn" || section === "pages" ? "chat" : section;
     setLastPaths((prev) => (prev[tab] === pathname ? prev : { ...prev, [tab]: pathname }));
     setMobileNavOpen(false);
   }

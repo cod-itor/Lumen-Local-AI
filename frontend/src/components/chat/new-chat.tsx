@@ -71,6 +71,7 @@ export function NewChat({ suggestions }: { suggestions: Suggestion[] }) {
           cannotSendReason={modelNoticeText(msgs.app.setup, model)}
           restore={restore}
           onSubmit={(text, o) => void open(text, o.webSearch && providerWeb)}
+          draftKey="new"
         />
         {/* A permanent live region: a suggestion's reason (or a failed create) is read out when it appears. */}
         <p role="status" className={cn("text-center text-[13px] text-muted-foreground", error && "mt-3")}>

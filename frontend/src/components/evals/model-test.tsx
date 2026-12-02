@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { ArrowLeft, Check, ChevronDown, Loader2, Pause, Play, ShieldCheck, Square, X, Zap } from "lucide-react";
+import { ArrowLeft, Check, Loader2, Pause, Play, ShieldCheck, Square, X, Zap } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Logo } from "@/components/landing/top-nav";
 import { ThemeToggle } from "@/components/theme-toggle";
@@ -11,9 +11,14 @@ import { format } from "@/i18n/messages";
 import { useMessages } from "@/i18n/provider";
 import { api, ApiError } from "@/lib/api";
 import { cancelRun, pauseRun, resumeRun, startRun, useEvalRunner } from "@/lib/evals";
+import { codeText, errorText } from "@/lib/error-text";
+import { whereOf, WHERE_ORDER } from "@/lib/model-switch";
+import { CaseList, ModelRanking, ReportBar } from "./model-test-parts";
+import { RealUse } from "./real-use";
 import { SETUP_LABELS, useOptionalStatus } from "@/lib/status";
 import { cn } from "@/lib/utils";
 import type {
+  EvalCaseDto,
   EvalCategory,
   EvalMode,
   EvalRunDetailDto,
@@ -54,6 +59,19 @@ export function ModelTest() {
   const [compare, setCompare] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  const [cases, setCases] = useState<ReadonlyMap<string, EvalCaseDto> | undefined>(undefined);
+
+  // The question and expectation per case (null until the AI service sends them); the list works without them.
+  useEffect(() => {
+    let alive = true;
+    api
+      .get<EvalCaseDto[]>("/api/evals/suites/core/cases")
+      .then((list) => alive && setCases(new Map(list.map((c) => [c.id, c]))))
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   const loadRuns = useCallback(async () => {
     const page = await api.get<PageResponse<EvalRunDto>>("/api/evals/runs?size=50");
@@ -69,7 +87,9 @@ export function ModelTest() {
       ]);
       setProviders(p);
       setSuite(suites.find((x) => x.id === "core") ?? suites[0] ?? null);
-      setProviderId((cur) => cur ?? p.find((x) => x.isDefault)?.id ?? p[0]?.id ?? null);
+      // "Test this model" (header picker, Settings → Models) opens /test?provider=<id> with that model chosen.
+      const asked = new URLSearchParams(window.location.search).get("provider");
+      setProviderId((cur) => cur ?? p.find((x) => x.id === asked)?.id ?? p.find((x) => x.isDefault)?.id ?? p[0]?.id ?? null);
       const items = await loadRuns();
       setOpenId((cur) => cur ?? items[0]?.id ?? null);
       setLoadError(false);
@@ -130,7 +150,7 @@ export function ModelTest() {
       setNotice(
         needsDocs
           ? format(m.app.setup.modelTestDocuments, { tick: SETUP_LABELS.documents })
-          : (setupErrorOf(m.app.setup, e, status) ?? (e instanceof Error ? e.message : String(e))),
+          : (setupErrorOf(m.app.setup, e, status) ?? errorText(m.app, e, status)),
       );
     } finally {
       setBusy(false);
@@ -209,29 +229,7 @@ export function ModelTest() {
                 />
               ) : (
                 <>
-                  <div className="flex flex-col gap-2">
-                    <span className="text-[13px] font-medium text-muted-foreground">{s.model}</span>
-                    <div className="flex flex-wrap gap-2">
-                      {providers.map((p) => (
-                        <button
-                          key={p.id}
-                          type="button"
-                          onClick={() => setProviderId(p.id)}
-                          aria-pressed={p.id === providerId}
-                          className={cn(
-                            "flex items-center gap-2 rounded-full border px-3.5 py-2 text-[14px] transition-colors",
-                            p.id === providerId
-                              ? "border-foreground/30 bg-foreground/8 text-foreground"
-                              : "border-border text-muted-foreground hover:text-foreground",
-                          )}
-                        >
-                          {p.id === providerId && <Check className="size-3.5" />}
-                          <span className="font-medium">{p.name}</span>
-                          <span className="text-[12.5px] opacity-70">{p.model}</span>
-                        </button>
-                      ))}
-                    </div>
-                  </div>
+                  <ModelChoice providers={providers} runs={runs} value={providerId} onChange={setProviderId} />
                   <div className="grid gap-2 sm:grid-cols-2">
                     {(["QUICK", "FULL"] as const).map((md) => (
                       <button
@@ -259,7 +257,9 @@ export function ModelTest() {
                     </Button>
                     {notice && <span className="text-[13px] text-destructive">{notice}</span>}
                     {runner.lastError && !runner.running && (
-                      <span className="text-[13px] text-muted-foreground">{format(s.error, { code: runner.lastError })}</span>
+                      <span role="status" className="text-[13px] text-muted-foreground">
+                        {codeText(m.app, runner.lastError, null, status)}
+                      </span>
                     )}
                   </div>
                 </>
@@ -269,6 +269,7 @@ export function ModelTest() {
             {detail && (
               <Scorecard
                 run={detail}
+                cases={cases}
                 canResume={detail.status === "RUNNING" && !runner.running && !!providerOf(detail.providerId)}
                 onResume={() => {
                   const p = providerOf(detail.providerId);
@@ -279,6 +280,14 @@ export function ModelTest() {
             )}
 
             {compared.length === 2 && <Compare a={compared[0]} b={compared[1]} onClear={() => setCompare([])} />}
+
+            <ModelRanking
+              version={runs.map((r) => `${r.id}:${r.status}`).join(",")}
+              providers={providers}
+              onDefault={(d) => setProviders((ps) => ps && ps.map((p) => ({ ...p, isDefault: p.id === d.id })))}
+            />
+
+            <RealUse />
 
             <section className="flex flex-col gap-3">
               <div className="flex flex-wrap items-baseline justify-between gap-2">
@@ -321,6 +330,96 @@ export function ModelTest() {
   );
 }
 
+/**
+ * "Which model do you want to test?": every model as a radio card with where it runs, its last finished test and
+ * whether it is the one in use. Testing never changes the default. Arrow keys move between cards.
+ */
+function ModelChoice({
+  providers,
+  runs,
+  value,
+  onChange,
+}: {
+  providers: ProviderDto[];
+  runs: EvalRunDto[];
+  value: string | null;
+  onChange: (id: string) => void;
+}) {
+  const s = useMessages().evals;
+  const last = new Map<string, EvalRunDto>();
+  for (const r of [...runs].sort((a, b) => (b.finishedAt ?? b.createdAt).localeCompare(a.finishedAt ?? a.createdAt))) {
+    if (r.status === "COMPLETED" && r.score != null && !last.has(r.providerId)) last.set(r.providerId, r);
+  }
+  // An uninstalled model (available false) cannot be tested; Settings → Models shows it with Remove.
+  const ordered = providers
+    .filter((p) => p.available !== false)
+    .sort((a, b) => WHERE_ORDER.indexOf(whereOf(a.kind)) - WHERE_ORDER.indexOf(whereOf(b.kind)));
+  const move = (i: number, el: HTMLElement) => {
+    const n = (i + ordered.length) % ordered.length;
+    onChange(ordered[n].id);
+    (el.parentElement?.children[n] as HTMLElement | undefined)?.focus();
+  };
+  return (
+    <div className="flex flex-col gap-2">
+      <div className="flex flex-col">
+        <span id="model-choice-label" className="text-[15px] font-semibold text-foreground">
+          {s.pickModel}
+        </span>
+        <span className="text-[13px] text-muted-foreground">{s.pickModelHint}</span>
+      </div>
+      <div role="radiogroup" aria-labelledby="model-choice-label" className="grid gap-2 sm:grid-cols-2">
+        {ordered.map((p, i) => {
+          const on = p.id === value;
+          const r = last.get(p.id);
+          return (
+            <button
+              key={p.id}
+              type="button"
+              role="radio"
+              aria-checked={on}
+              tabIndex={on || (value === null && i === 0) ? 0 : -1}
+              onClick={() => onChange(p.id)}
+              onKeyDown={(e) => {
+                if (e.key === "ArrowRight" || e.key === "ArrowDown") {
+                  e.preventDefault();
+                  move(i + 1, e.currentTarget);
+                } else if (e.key === "ArrowLeft" || e.key === "ArrowUp") {
+                  e.preventDefault();
+                  move(i - 1, e.currentTarget);
+                }
+              }}
+              className={cn(
+                "flex items-start gap-2.5 rounded-2xl border p-3.5 text-left transition-colors outline-none focus-visible:ring-3 focus-visible:ring-ring/60",
+                on ? "border-foreground/30 bg-foreground/8" : "border-border hover:bg-foreground/4",
+              )}
+            >
+              <span
+                className={cn(
+                  "mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-full border",
+                  on ? "border-foreground bg-foreground text-background" : "border-foreground/30",
+                )}
+                aria-hidden
+              >
+                {on && <Check className="size-3" />}
+              </span>
+              <span className="flex min-w-0 flex-col">
+                <span className="truncate text-[14.5px] font-medium text-foreground">
+                  {p.model.replace(/:latest$/, "")}
+                  {p.isDefault && <span className="ml-1.5 text-[12px] font-normal text-muted-foreground">· {s.modelInUse}</span>}
+                </span>
+                <span className="truncate text-[12.5px] text-muted-foreground">{s.modelWhere[whereOf(p.kind)]}</span>
+                <span className="truncate text-[12.5px] text-muted-foreground">
+                  {r ? format(s.modelLast, { score: pct(r.score!), mode: s.modelModes[r.mode] }) : s.modelNotTested}
+                </span>
+              </span>
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 function RunProgress(props: {
   done: number;
   total: number;
@@ -355,10 +454,15 @@ function RunProgress(props: {
   );
 }
 
-function Scorecard(props: { run: EvalRunDetailDto; canResume: boolean; onResume: () => void; onCancel: () => void }) {
+function Scorecard(props: {
+  run: EvalRunDetailDto;
+  cases?: ReadonlyMap<string, EvalCaseDto>;
+  canResume: boolean;
+  onResume: () => void;
+  onCancel: () => void;
+}) {
   const s = useMessages().evals;
   const { run } = props;
-  const failed = run.results.filter((r) => !r.passed);
   const errored = run.results.filter((r) => r.error !== null).length;
   const json = run.categoryScores.JSON;
   const khmer = run.categoryScores.KHMER;
@@ -369,6 +473,11 @@ function Scorecard(props: { run: EvalRunDetailDto; canResume: boolean; onResume:
           <span className="text-[13px] text-muted-foreground">
             {run.model} · {run.mode === "QUICK" ? s.quick : s.full} · {s.status[run.status]}
           </span>
+          {(run.rulesVersion || run.suiteVersion != null) && (
+            <span className="text-[12px] text-muted-foreground">
+              {format(s.versions, { rules: run.rulesVersion ?? "–", suite: run.suiteVersion ?? "–" })}
+            </span>
+          )}
           {run.score !== null ? (
             <span className="flex items-baseline gap-3">
               <span className="text-[40px] leading-none font-semibold tracking-[-1px] text-foreground tabular-nums">
@@ -448,48 +557,10 @@ function Scorecard(props: { run: EvalRunDetailDto; canResume: boolean; onResume:
       )}
 
       {run.results.length > 0 && (
-        <div className="flex flex-col gap-2">
-          <h3 className="text-[15px] font-semibold text-foreground">{s.failedCases}</h3>
-          {failed.length === 0 ? (
-            <p className="text-[13.5px] text-muted-foreground">{s.allPassed}</p>
-          ) : (
-            <ul className="flex flex-col gap-2">
-              {failed.map((r) => (
-                <li key={r.caseId}>
-                  <details className="group rounded-2xl border border-border px-4 py-3">
-                    <summary className="flex cursor-pointer list-none items-center justify-between gap-3">
-                      <span className="flex min-w-0 flex-col">
-                        <span className="truncate font-mono text-[13px] text-foreground">{r.caseId}</span>
-                        <span className="text-[12.5px] text-muted-foreground">{s.categories[r.category]}</span>
-                      </span>
-                      <ChevronDown className="size-4 shrink-0 text-muted-foreground transition-transform group-open:rotate-180" />
-                    </summary>
-                    <div className="mt-3 flex flex-col gap-2 text-[13px]">
-                      {r.error ? (
-                        <p className="text-muted-foreground">{format(s.error, { code: r.error })}</p>
-                      ) : (
-                        <ul className="flex flex-col gap-1">
-                          {r.checks
-                            .filter((c) => !c.passed)
-                            .map((c) => (
-                              <li key={c.name} className="text-foreground">
-                                <span className="font-mono">{c.name}</span>
-                                {c.detail ? <span className="text-muted-foreground"> — {c.detail}</span> : null}
-                              </li>
-                            ))}
-                        </ul>
-                      )}
-                      <span className="text-[12px] font-medium text-muted-foreground">{s.output}</span>
-                      <pre className="max-h-64 overflow-auto rounded-xl bg-foreground/5 p-3 text-[12.5px] whitespace-pre-wrap text-foreground">
-                        {r.output || s.emptyOutput}
-                      </pre>
-                    </div>
-                  </details>
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
+        <>
+          <CaseList key={run.id} run={run} cases={props.cases} />
+          <ReportBar run={run} cases={props.cases} />
+        </>
       )}
     </section>
   );

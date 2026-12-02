@@ -2,6 +2,8 @@ package com.learnai.controller;
 
 import com.learnai.ratelimit.RateLimit;
 import com.learnai.dto.request.CreateEvalRunRequest;
+import com.learnai.dto.response.EvalDtos.EvalCaseDto;
+import com.learnai.dto.response.EvalDtos.EvalModelRankDto;
 import com.learnai.dto.response.EvalDtos.EvalRunDetailDto;
 import com.learnai.dto.response.EvalDtos.EvalRunDto;
 import com.learnai.dto.response.EvalDtos.EvalSuiteDto;
@@ -39,6 +41,18 @@ public class EvalController {
     @Operation(summary = "List Model Test suites")
     public List<EvalSuiteDto> suites() {
         return evals.suites();
+    }
+
+    @GetMapping("/suites/{id}/cases")
+    @Operation(summary = "The cases of a suite with their question")
+    public List<EvalCaseDto> cases(@PathVariable String id) {
+        return evals.cases(id);
+    }
+
+    @GetMapping("/models")
+    @Operation(summary = "The best Full run of each of my models, ranked within one suite version")
+    public List<EvalModelRankDto> ranking(@AuthenticationPrincipal CurrentUser user) {
+        return evals.ranking(user.id());
     }
 
     @PostMapping("/runs")

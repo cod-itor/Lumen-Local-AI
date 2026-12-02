@@ -213,8 +213,9 @@ export function WebSearchView({ web }: { web: WebProgress | null }) {
             <motion.ul
               className="absolute inset-x-0 top-0 px-3"
               style={{ paddingTop: LIST_TOP }}
-              animate={{ y: -offset * ROW }}
-              transition={{ duration: reduce ? 0 : DUR.slow, ease: EASE }}
+              // While a page is open over the list the rows step back, so their text never mixes with the card's.
+              animate={{ y: -offset * ROW, opacity: cardOpen ? 0 : 1 }}
+              transition={{ duration: reduce ? 0 : DUR.slow, ease: EASE, opacity: { duration: DUR.fast } }}
             >
               {rows.map((r, i) => {
                 const state = web?.pages[i]?.state;
@@ -242,7 +243,7 @@ export function WebSearchView({ web }: { web: WebProgress | null }) {
             </motion.ul>
           )}
 
-          <AnimatePresence>
+          <AnimatePresence mode="wait">
             {cardOpen && page && (
               <motion.div
                 key={current}
@@ -252,17 +253,18 @@ export function WebSearchView({ web }: { web: WebProgress | null }) {
                 transition={{ duration: DUR.base, ease: EASE }}
                 className="absolute inset-x-3 top-[6px] bottom-[6px] flex flex-col gap-2.5 overflow-hidden rounded-[14px] border border-border bg-surface p-3.5"
               >
-                <div className="flex min-w-0 items-center gap-2">
+                <div className="flex min-w-0 shrink-0 items-center gap-2">
                   <Initial domain={page.domain} />
                   <span className="min-w-0 truncate text-[12px] text-foreground/70">{page.domain}</span>
                   <span className="ml-auto shrink-0">
                     <RowState state={page.state} labels={m} reduce={false} />
                   </span>
                 </div>
-                <p className="line-clamp-2 text-[13.5px] leading-[18px] font-medium text-foreground">{pageTitle}</p>
-                <div className="relative mt-1 flex flex-col gap-[9px]">
+                {/* The title never shrinks (it was squeezed to half a line); the decorative bars below take the cut. */}
+                <p className="line-clamp-2 shrink-0 text-[13.5px] leading-[18px] font-medium text-foreground">{pageTitle}</p>
+                <div className="relative mt-1 flex min-h-0 flex-1 flex-col gap-[9px] overflow-hidden">
                   {[92, 100, 84, 96, 70].map((w, k) => (
-                    <span key={k} className="h-[7px] rounded-full bg-foreground/[0.08]" style={{ width: `${w}%` }} />
+                    <span key={k} className="h-[7px] shrink-0 rounded-full bg-foreground/[0.08]" style={{ width: `${w}%` }} />
                   ))}
                   {page.state === "OPENING" && animate && (
                     <motion.span

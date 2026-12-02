@@ -38,4 +38,12 @@ public interface DocumentRepository extends JpaRepository<Document, UUID> {
             UPDATE documents SET status = 'UPLOADED', error = NULL, updated_at = now()
              WHERE id = :id AND user_id = :userId AND status = 'FAILED'""", nativeQuery = true)
     int reopenFailed(UUID id, UUID userId);
+
+    /** A page's copy gets the page's new text: indexed again unless an ingest is already running. */
+    @Modifying
+    @Query(value = """
+            UPDATE documents SET status = 'UPLOADED', error = NULL, pages = NULL, language = NULL,
+                   filename = :filename, size_bytes = :sizeBytes, sha256 = :sha256, updated_at = now()
+             WHERE id = :id AND user_id = :userId AND status IN ('READY', 'FAILED')""", nativeQuery = true)
+    int reopenForCopy(UUID id, UUID userId, String filename, long sizeBytes, String sha256);
 }

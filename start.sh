@@ -30,10 +30,13 @@ start_usage() {
 Usage: ./start.sh [options]
 
 Starts Lumen: the database and search (Docker), Ollama, the AI service, the backend and the website, then opens
-http://localhost:3000 and keeps watching. Nothing is downloaded; run ./setup.sh first.
+http://localhost:3000 and keeps watching. Nothing is downloaded. On a computer where setup has never run, it runs
+./setup.sh first (on a terminal; without one it says so and stops).
 
+  --check      only check whether Lumen can start now, and what start would do (changes nothing)
   --status     show what is running, and who started it
   --stop       stop what ./start.sh started (from another terminal)
+  --no-setup   never run setup first; just say what is missing
   --no-open    do not open the browser
   --no-color   plain text (NO_COLOR=1 works too)
   --help       this text
@@ -45,6 +48,7 @@ EOF
 main() {
   LUMEN_ROOT=$(lumen_find_root) || exit 1
   local f mode=start
+  START_ARGS=("$@")
   for f in common features envfile scan tools run; do
     if [ ! -f "$LUMEN_ROOT/scripts/lib/$f.sh" ]; then
       echo "LUMEN-INCOMPLETE  scripts/lib/$f.sh is missing: this copy of Lumen is incomplete."
@@ -56,8 +60,10 @@ main() {
   done
   while [ $# -gt 0 ]; do
     case $1 in
+      --check) OPT_CHECK=1 ;;
       --status) mode=status ;;
       --stop) mode=stop ;;
+      --no-setup) OPT_NO_SETUP=1 ;;
       --no-open) OPT_NO_OPEN=1 ;;
       --no-color) LUMEN_NO_COLOR=1 ;;
       --dry-run) LUMEN_DRY_RUN=1 ;;

@@ -219,9 +219,15 @@ for f in "$T_ROOT/setup.sh" "$T_ROOT/start.sh" "$T_ROOT"/scripts/lib/*.sh "$T_DI
   - bash -n ${f#"$T_ROOT"/}"; echo "  ✗ bash -n ${f#"$T_ROOT"/}"; fi
 done
 echo "  checked $(ls "$T_ROOT/setup.sh" "$T_ROOT/start.sh" "$T_ROOT"/scripts/lib/*.sh "$T_DIR"/shims/* "$T_DIR"/fake-* "$T_DIR"/cases/*.sh | wc -l | tr -d ' ') files"
+echo "Syntax (sh -n, the POSIX installer and the lumen command):"
+for f in "$T_ROOT/install.sh" "$T_ROOT/scripts/lumen"; do
+  if sh -n "$f" 2>/dev/null; then PASS=$((PASS + 1)); echo "  ✓ sh -n ${f#"$T_ROOT"/}"; else FAIL=$((FAIL + 1)); FAILED="$FAILED
+  - sh -n ${f#"$T_ROOT"/}"; echo "  ✗ sh -n ${f#"$T_ROOT"/}"; fi
+done
 if command -v shellcheck >/dev/null 2>&1; then
   echo "shellcheck:"
-  if shellcheck -s bash -S warning "$T_ROOT/setup.sh" "$T_ROOT/start.sh" "$T_ROOT"/scripts/lib/*.sh; then PASS=$((PASS + 1)); echo "  ✓ no warnings"
+  if shellcheck -s bash -S warning "$T_ROOT/setup.sh" "$T_ROOT/start.sh" "$T_ROOT"/scripts/lib/*.sh &&
+     shellcheck -s sh -S warning "$T_ROOT/install.sh" "$T_ROOT/scripts/lumen"; then PASS=$((PASS + 1)); echo "  ✓ no warnings"
   else FAIL=$((FAIL + 1)); FAILED="$FAILED
   - shellcheck"; fi
 else

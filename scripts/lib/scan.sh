@@ -677,9 +677,13 @@ scan_lumen() { # [quick]: start.sh's check skips the slow rules validation
   fi
   S_FRONT_BUILD=missing
   if [ -f frontend/.next/BUILD_ID ]; then
+    # The stamp is written when a build starts. A stamp newer than the build itself (touched by hand, or left by a
+    # build that was cut off) counts for nothing: then the build's own BUILD_ID decides.
     stamp=$(state_file stamps/frontend)
-    [ -f "$stamp" ] || stamp=frontend/.next/BUILD_ID
-    if [ -n "$(find frontend/src frontend/public frontend/package-lock.json frontend/next.config.ts frontend/.env.local -newer "$stamp" -type f -print 2>/dev/null | head -n 1)" ]; then
+    { [ -f "$stamp" ] && [ ! "$stamp" -nt frontend/.next/BUILD_ID ]; } || stamp=frontend/.next/BUILD_ID
+    if [ -n "$(find frontend/src frontend/public frontend/package.json frontend/package-lock.json frontend/next.config.ts \
+      frontend/tsconfig.json frontend/postcss.config.mjs frontend/.env.local frontend/.env.production \
+      -newer "$stamp" -type f -print 2>/dev/null | head -n 1)" ]; then
       S_FRONT_BUILD=stale
     else
       S_FRONT_BUILD=current
@@ -700,7 +704,8 @@ scan_lumen() { # [quick]: start.sh's check skips the slow rules validation
     S_JAR=stale
   elif [ -n "$S_JAR_PATH" ]; then
     stamp=$(state_file stamps/backend)
-    if [ -f "$stamp" ]; then
+    # As for the website: a stamp newer than the jar file itself is not trusted.
+    if [ -f "$stamp" ] && [ "$(file_mtime "$stamp")" -le "$(file_ctime "$S_JAR_PATH")" ]; then
       src=$(find backend/src/main backend/pom.xml -type f -newer "$stamp" -print 2>/dev/null | head -n 1)
     else
       # Spring Boot dates the jar's contents 1980, so compare with the time the file itself was written (ctime).
@@ -722,6 +727,14 @@ scan_lumen() { # [quick]: start.sh's check skips the slow rules validation
       problem warn LUMEN-SECOND-COPY "Lumen's database container was made by another copy of Lumen ($v)." \
         "Both copies use the Docker project name \"lumen\", so they share one database (accounts, chats, documents)." \
         "That is fine if the other copy is your old one. Its storage/ folder (uploaded files) stays in the old folder: copy it here if you need the files."
+    fi
+    # SearXNG reads its settings only when the container starts; start.sh leaves a running container as it is.
+    v=$(docker inspect -f '{{ if .State.Running }}{{ .State.StartedAt }}{{ end }}' lumen-searxng-1 2>/dev/null)
+    if [ -n "$v" ] && [ -f infra/searxng/settings.yml ] && v=$(iso_epoch "$v") &&
+       [ "$(file_mtime infra/searxng/settings.yml)" -gt "$v" ]; then
+      problem warn LUMEN-SEARCH-SETTINGS-OLD "The search service runs with old settings (infra/searxng/settings.yml changed after it started)." \
+        "SearXNG reads its settings (for example which search engines it asks) only when it starts." \
+        "Restart it once: cd \"$LUMEN_ROOT\" && docker compose restart searxng"
     fi
   fi
   # Ollama models: the running server's list, or the models folder when it is not running

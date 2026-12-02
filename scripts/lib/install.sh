@@ -94,11 +94,13 @@ do_npm() {
 do_website_build() {
   step_ok website-libraries || { skip_because "the website's libraries are not installed"; return; }
   say "    next build (the website; fetches its fonts once)"
+  [ "$LUMEN_DRY_RUN" = 1 ] || stamp_begin frontend
   if (cd frontend && run_logged "$(step_log website-build)" env -u NEXT_PUBLIC_LUMEN_DEMO -u NODE_ENV "${CLEAN_ENV[@]}" \
     PATH="$(dirname "$S_NODE"):$PATH" ./node_modules/.bin/next build); then
-    [ "$LUMEN_DRY_RUN" = 1 ] || { mkdir -p "$(state_file stamps)"; : >"$(state_file stamps/frontend)"; }
+    [ "$LUMEN_DRY_RUN" = 1 ] || stamp_commit frontend
     return 0
   fi
+  stamp_drop frontend
   grep -qiE 'fetch.*font|fonts\.(googleapis|gstatic)' "$(step_log website-build)" 2>/dev/null &&
     say "    The website's fonts could not be downloaded: check the internet connection (LUMEN-BUILD-OFFLINE)."
   return 1
@@ -107,13 +109,13 @@ do_website_build() {
 do_backend() {
   local jar
   say "    mvnw package (the backend; Maven fetches its libraries the first time)"
-  (cd backend && run_logged "$(step_log backend)" env "${CLEAN_ENV[@]}" JAVA_HOME="$S_JAVA_HOME" sh ./mvnw -q -DskipTests package) || return 1
+  [ "$LUMEN_DRY_RUN" = 1 ] || stamp_begin backend
+  (cd backend && run_logged "$(step_log backend)" env "${CLEAN_ENV[@]}" JAVA_HOME="$S_JAVA_HOME" sh ./mvnw -q -DskipTests package) || { stamp_drop backend; return 1; }
   [ "$LUMEN_DRY_RUN" = 1 ] && return 0
   jar=$(ls -t backend/target/*.jar 2>/dev/null | grep -vE -- '-plain\.jar$' | head -n 1)
-  [ -n "$jar" ] || { echo "no jar in backend/target after the build" >>"$(step_log backend)"; return 1; }
+  [ -n "$jar" ] || { stamp_drop backend; echo "no jar in backend/target after the build" >>"$(step_log backend)"; return 1; }
   state_put builds jar "$jar"
-  mkdir -p "$(state_file stamps)"
-  : >"$(state_file stamps/backend)"
+  stamp_commit backend
   S_JAR_PATH=$jar
 }
 
@@ -440,7 +442,18 @@ setup_main() {
     report_full
     print_problems
     say ""
-    if scan_verdict; then say "Result: Lumen can be installed and run on this computer. Next: ./setup.sh"; return 0; fi
+    if scan_verdict; then
+      if [ "$S_ENV_AI" = ok ] && [ "$S_ENV_BACK" = ok ] && [ "$S_ENV_FRONT" = ok ] && [ "$S_VENV" = ok ] && [ "$S_NODE_MODULES" = ok ] &&
+         [ "$S_FRONT_BUILD" != missing ] && { [ "$S_JAR" = current ] || [ "$S_JAR" = stale ]; }; then
+        a=''
+        { [ "$S_FRONT_BUILD" = stale ] || [ "$S_JAR" = stale ]; } && a=' (it rebuilds what is older than the code first)'
+        [ -z "$SAVED_CHOSEN" ] && a="$a; run ./setup.sh once to record your choices"
+        say "Result: Lumen is installed on this computer. Next: ./start.sh$a"
+      else
+        say "Result: Lumen can be installed and run on this computer. Next: ./setup.sh"
+      fi
+      return 0
+    fi
     say "Result: fix the problems marked $M_BAD above first."
     return 1
   fi

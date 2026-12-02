@@ -7,11 +7,13 @@ import { ModelNotice, setupErrorText } from "@/components/app/setup-notice";
 import { Markdown } from "@/components/chat/markdown";
 import { Icon } from "@/components/icon";
 import { useMessages, useTranslate } from "@/i18n/provider";
-import { api, ApiError, retryableRefusal } from "@/lib/api";
+import { api, retryableRefusal } from "@/lib/api";
 import { useOptionalStatus } from "@/lib/status";
+import { codeText, useErrorText } from "@/lib/error-text";
 import { cn } from "@/lib/utils";
 import type { LearningPathDto, LearningStepDto, PlanDto, QuizDto, Task } from "@/types/api";
 import { LiveQuiz } from "./live-quiz";
+import { Mistakes } from "./mistakes";
 import { useLearnTask } from "./use-task";
 import { DUR, EASE } from "@/lib/motion";
 
@@ -24,11 +26,15 @@ const btnGhost =
 export function LearnPath({
   initial,
   onChange,
+  focusStepId,
 }: {
   initial: LearningPathDto;
   onChange: (p: LearningPathDto | null, removedId?: string) => void;
+  /** Open this step first ("Study again" from the progress card). */
+  focusStepId?: string;
 }) {
   const m = useMessages().app.learn.live;
+  const errText = useErrorText();
   const [path, setPath] = useState(initial);
   const task = useLearnTask();
   const [conflict, setConflict] = useState<string | null>(null);
@@ -48,7 +54,7 @@ export function LearnPath({
     try {
       update(await fn());
     } catch (e) {
-      setConflict(e instanceof ApiError ? e.message : m.failed);
+      setConflict(errText(e));
     }
   };
 
@@ -81,7 +87,7 @@ export function LearnPath({
       await api.del(`/api/learning-paths/${path.id}`);
       onChange(null, path.id);
     } catch (e) {
-      setConflict(e instanceof ApiError ? e.message : m.failed);
+      setConflict(errText(e));
     }
   };
 
@@ -126,7 +132,10 @@ export function LearnPath({
         ) : path.state === "AWAITING_APPROVAL" && path.plan ? (
           <PlanReview path={path} onPath={update} />
         ) : path.state === "ACTIVE" || path.state === "COMPLETED" ? (
-          <Study path={path} onPath={update} />
+          <>
+            <Study path={path} onPath={update} focusStepId={focusStepId} />
+            <Mistakes pathId={path.id} version={path.updatedAt} />
+          </>
         ) : null}
       </div>
     </div>
@@ -160,7 +169,8 @@ function TaskError({
   const m = msgs.app.learn.live;
   if (code === "NO_MODEL") return <ModelNotice model={{ kind: "none" }} className="my-4" />;
   const setup = setupErrorText(msgs.app.setup, code, feature, reason, status);
-  const text = setup ?? (code === "GUARD_BLOCKED" ? message : message || m.failed);
+  // The guard's refusal is shown as sent; every other code in plain words (never the server's English message).
+  const text = setup ?? (code === "GUARD_BLOCKED" && message ? message : codeText(msgs.app, code, null, status));
   // Not installed: retrying can't help until ./setup.sh; not running: Try again after ./start.sh.
   const canRetry = code !== "GUARD_BLOCKED" && retryableRefusal(code, reason);
   return (
@@ -179,6 +189,7 @@ function TaskError({
 
 function Interview({ path, onPath }: { path: LearningPathDto; onPath: (p: LearningPathDto) => void }) {
   const m = useMessages().app.learn.live;
+  const errText = useErrorText();
   const t = useTranslate();
   const pending = path.interview.at(-1)?.answer === null ? path.interview.at(-1)! : null;
   const [text, setText] = useState("");
@@ -194,7 +205,7 @@ function Interview({ path, onPath }: { path: LearningPathDto; onPath: (p: Learni
       onPath(await api.post<LearningPathDto>(`/api/learning-paths/${path.id}/answers`, { answer: a }));
       setText("");
     } catch (e) {
-      setError(e instanceof ApiError ? e.message : m.failed);
+      setError(errText(e));
     } finally {
       setSaving(false);
     }
@@ -205,7 +216,7 @@ function Interview({ path, onPath }: { path: LearningPathDto; onPath: (p: Learni
     try {
       onPath(await api.post<LearningPathDto>(`/api/learning-paths/${path.id}/skip-interview`));
     } catch (e) {
-      setError(e instanceof ApiError ? e.message : m.failed);
+      setError(errText(e));
     } finally {
       setSaving(false);
     }
@@ -274,6 +285,7 @@ function Interview({ path, onPath }: { path: LearningPathDto; onPath: (p: Learni
 
 function PlanReview({ path, onPath }: { path: LearningPathDto; onPath: (p: LearningPathDto) => void }) {
   const m = useMessages().app.learn.live;
+  const errText = useErrorText();
   const [plan, setPlan] = useState<PlanDto>(path.plan!);
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -291,7 +303,7 @@ function PlanReview({ path, onPath }: { path: LearningPathDto; onPath: (p: Learn
       if (dirty) await api.put<LearningPathDto>(`/api/learning-paths/${path.id}/plan`, { plan });
       onPath(await api.post<LearningPathDto>(`/api/learning-paths/${path.id}/approve`));
     } catch (e) {
-      setError(e instanceof ApiError ? e.message : m.failed);
+      setError(errText(e));
     } finally {
       setSaving(false);
     }
@@ -348,11 +360,21 @@ function PlanReview({ path, onPath }: { path: LearningPathDto; onPath: (p: Learn
 
 // ---------------------------------------------------------------- study
 
-function Study({ path, onPath }: { path: LearningPathDto; onPath: (p: LearningPathDto) => void }) {
+function Study({
+  path,
+  onPath,
+  focusStepId,
+}: {
+  path: LearningPathDto;
+  onPath: (p: LearningPathDto) => void;
+  focusStepId?: string;
+}) {
   const m = useMessages().app.learn.live;
   const t = useTranslate();
   const current = path.steps.find((s) => s.status === "CURRENT") ?? path.steps.at(-1)!;
-  const [viewId, setViewId] = useState(current.id);
+  const [viewId, setViewId] = useState(() =>
+    path.steps.some((s) => s.id === focusStepId && s.status !== "LOCKED") ? focusStepId! : current.id,
+  );
   const step = path.steps.find((s) => s.id === viewId) ?? current;
   const total = path.steps.length;
 

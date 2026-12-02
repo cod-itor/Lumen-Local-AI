@@ -1,7 +1,6 @@
 package com.learnai.repository;
 
 import com.learnai.entity.ModelProvider;
-import com.learnai.entity.enums.ProviderKind;
 import jakarta.persistence.LockModeType;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
@@ -18,7 +17,13 @@ public interface ModelProviderRepository extends JpaRepository<ModelProvider, UU
 
     Optional<ModelProvider> findByIdAndUserId(UUID id, UUID userId);
 
-    Optional<ModelProvider> findByUserIdAndKind(UUID userId, ProviderKind kind);
+    /**
+     * Whether any turn or Model Test run used this row: an automatic HOST row of a model that was removed from the
+     * computer is then kept (shown as not available) instead of deleted.
+     */
+    @Query(value = "select exists(select 1 from harness_turns where provider_id = :id)"
+            + " or exists(select 1 from eval_runs where provider_id = :id)", nativeQuery = true)
+    boolean hasHistory(UUID id);
 
     Optional<ModelProvider> findByUserIdAndDefaultProviderTrue(UUID userId);
 

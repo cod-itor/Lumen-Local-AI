@@ -19,7 +19,9 @@ async def _query(turns: list[str]) -> str | None:
     history: list[dict] = []
     for text in turns[:-1]:
         history += [{"role": "user", "content": text}, {"role": "assistant", "content": "Here is the answer."}]
-    events = await _events(_req(turns[-1], history))
+    req = _req(turns[-1], history)
+    req["disabledRules"] = ["quality.smart_search"]  # every fact question searched: these check the search words
+    events = await _events(req)
     tried = [s["web"]["query"] for s in _statuses(events) if s["stage"] == "SEARCHING"]
     return tried[0] if tried else None
 
@@ -93,3 +95,71 @@ def test_query_cleaning(rules):
     assert len(long) <= int(web["queryMaxChars"]) and len(long.split()) <= int(web["queryMaxWords"])
     # a short question keeps its question words: "what is spring" is a better search than "spring"
     assert build_query("what is spring", None, rules) == "what is spring"
+
+
+# ---------------------------------------------------------------- feature 15: framing, sanity gate, Khmer "and X?"
+
+
+@pytest.mark.parametrize(
+    ("text", "query"),
+    [
+        # ev-054: was "true or false"
+        (
+            "true or false: the great wall of china can be seen from space with the naked eye",
+            "great wall china seen space with naked eye",
+        ),
+        ("explain gravity like im 10", "explain gravity"),  # ev-055: was "gravity 10"
+        ("explain photosynthesis for a 10 year old", "explain photosynthesis"),
+        ("eli5 black holes", "black holes"),
+        ("quick question: who wrote hamlet", "wrote hamlet"),
+        ("what is inflation in simple terms", "what is inflation"),
+        ("yes or no: is pluto a planet", "pluto planet"),
+    ],
+)
+def test_framing_words_are_not_the_topic(rules, text, query):
+    assert build_query(text, None, rules) == query
+
+
+def test_a_query_that_lost_most_of_the_message_is_rebuilt(rules, monkeypatch):
+    from app.web import evidence
+
+    # a question part that keeps one word of five: the whole message is searched instead
+    monkeypatch.setattr(evidence, "_question_part", lambda text, r: ("rice", None))
+    assert build_query("rice prices in Battambang markets today", None, rules) == "rice prices Battambang markets today"
+
+
+def test_a_name_replaces_the_earlier_name_without_a_preposition(rules):
+    topic = "How many people does Cambodia have?"
+    assert build_query("What about Thailand?", topic, rules) == "How many people Thailand"
+
+
+async def test_ev130_khmer_and_thailand_searches_thailand(live, web, monkeypatch):
+    """ev-130: "ចុះប្រទេសថៃវិញ" after "តើប្រទេសកម្ពុជាមានប្រជាជនប៉ុន្មាននាក់". NLLB 600M writes the follow-up as
+    "Go to Thailand." (checked with the real model), which no longer reads as a follow-up; the logged query was
+    "How many people Cambodia"."""
+    from app.models import translator
+
+    pivots = {
+        "ចុះប្រទេសថៃវិញ": "Go to Thailand.",
+        "តើប្រទេសកម្ពុជាមានប្រជាជនប៉ុន្មាននាក់": "How many people does Cambodia have?",
+    }
+
+    async def fake(text, src, tgt):
+        return pivots.get(text.strip(), text)
+
+    monkeypatch.setattr(translator, "available", lambda: True)
+    monkeypatch.setattr(translator, "translate_markdown", fake)
+    setup = "តើប្រទេសកម្ពុជាមានប្រជាជនប៉ុន្មាននាក់"
+    history = [{"role": "user", "content": setup}, {"role": "assistant", "content": "About 17 million."}]
+    events = await _events(_req("ចុះប្រទេសថៃវិញ", history))
+    tried = [s["web"]["query"] for s in _statuses(events) if s["stage"] == "SEARCHING"]
+    assert tried and tried[0] == "How many people Thailand"
+    name, data = events[-1]
+    assert name == "prepared" and "webQueries" not in data["context"]  # the bare Khmer follow-up is never searched
+    prompt = data["messages"][-1]["content"]
+    assert "QUESTION: How many people does Cambodia have?" in prompt and "what about Thailand" in prompt
+
+
+def test_ev136_records_the_current_query(rules):
+    """ev-136, recorded only (not changed in feature 15): "now" stays in the query."""
+    assert build_query("who is the prime minister of cambodia now", None, rules) == "prime minister cambodia now"

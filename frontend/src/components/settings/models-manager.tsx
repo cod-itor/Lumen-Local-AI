@@ -8,6 +8,7 @@ import { Input } from "@/components/ui/input";
 import { format } from "@/i18n/messages";
 import { useMessages } from "@/i18n/provider";
 import { api, ApiError } from "@/lib/api";
+import { errorText, useErrorText } from "@/lib/error-text";
 import { ollamaTestCodeOf, testOllama, type OllamaTestCode } from "@/lib/providers/ollamaTest";
 import { providerCatalog, providerRegistry } from "@/lib/providers/registry";
 import { webgpuSupport } from "@/lib/providers/webgpu";
@@ -74,7 +75,9 @@ export function ModelsManager({ onBack }: { onBack: () => void }) {
     });
   const note = (id: string, v: string) => setNotes((n) => ({ ...n, [id]: v }));
   const errText = (e: unknown) =>
-    setupErrorOf(m.app.setup, e) ?? format(s.error, { message: e instanceof Error ? e.message : String(e) });
+    setupErrorOf(m.app.setup, e) ??
+    // Server errors in plain words; a browser-side model error keeps its own detail (WebGPU, memory, Ollama reply).
+    (e instanceof ApiError ? errorText(m.app, e) : format(s.error, { message: e instanceof Error ? e.message : String(e) }));
 
   /** Test a provider the way its kind needs (FRONTEND.md §7.8 / §8.2) and store the result. */
   const test = async (p: ProviderDto) => {
@@ -302,6 +305,7 @@ function AddBrowser({
   onAdd: (r: CreateProviderRequest) => Promise<void>;
 }) {
   const s = useMessages().providers;
+  const plainError = useErrorText();
   const [gpu, setGpu] = useState<{ ok: boolean; f16: boolean } | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -316,7 +320,7 @@ function AddBrowser({
     try {
       await onAdd({ kind: "BROWSER", name: label.replace(/\s*\(.*\)$/, ""), model: id });
     } catch (e) {
-      setError(format(s.error, { message: e instanceof ApiError || e instanceof Error ? e.message : String(e) }));
+      setError(e instanceof ApiError ? plainError(e) : format(s.error, { message: e instanceof Error ? e.message : String(e) }));
     } finally {
       setBusy(null);
     }
@@ -368,6 +372,7 @@ function AddBrowser({
 
 function AddOllama({ catalog, onAdd }: { catalog: ProviderCatalogDto; onAdd: (r: CreateProviderRequest) => Promise<void> }) {
   const s = useMessages().providers;
+  const plainError = useErrorText();
   const o = s.ollama;
   const [os, setOs] = useState<"mac" | "windows" | "linux">("mac");
   const [baseUrl, setBaseUrl] = useState(DEFAULT_OLLAMA);
@@ -406,7 +411,7 @@ function AddOllama({ catalog, onAdd }: { catalog: ProviderCatalogDto; onAdd: (r:
       setName("");
       setStatus(null);
     } catch (e) {
-      setStatus({ ok: false, text: format(s.error, { message: e instanceof Error ? e.message : String(e) }) });
+      setStatus({ ok: false, text: e instanceof ApiError ? plainError(e) : format(s.error, { message: e instanceof Error ? e.message : String(e) }) });
     } finally {
       setBusy(false);
     }

@@ -1,5 +1,7 @@
 "use client";
 
+import { clearPageDrafts } from "@/lib/pages/drafts";
+import { clearAllDrafts } from "@/lib/drafts";
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { api, ApiError } from "@/lib/api";
 import type { ChatDto, MeResponse, PageResponse, ProjectDto, ProviderDto, UpdateChatRequest } from "@/types/api";
@@ -125,6 +127,9 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         setChats((list) => list.map((c) => (c.projectId === id ? { ...c, projectId: null } : c)));
       },
       logout: async () => {
+        // Unsaved page text kept on this device belongs to this account only.
+        clearPageDrafts(me?.user.id ?? null);
+        clearAllDrafts();
         await api.post("/api/auth/logout").catch(() => undefined);
         // Full reload on purpose: nothing of the old session stays in memory.
         // eslint-disable-next-line @next/next/no-location-assign-relative-destination

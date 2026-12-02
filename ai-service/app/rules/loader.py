@@ -231,6 +231,7 @@ def _compile_all(harness: dict[str, Any], guard: dict[str, Any], errors: list[st
     _compile(
         p, "web.query.ellipsis", ((harness.get("web") or {}).get("query") or {}).get("ellipsisPatterns") or [], errors
     )
+    _compile(p, "web.query.frame", ((harness.get("web") or {}).get("query") or {}).get("framePatterns") or [], errors)
     _compile(p, "web.skip.secondQuestion", skip.get("secondQuestionPatterns") or [], errors)
     _compile(p, "web.skip.datetimeNow", skip.get("datetimeNowPatterns") or [], errors)
     wiki = (harness.get("web") or {}).get("wikipedia") or {}
@@ -250,22 +251,89 @@ def _compile_all(harness: dict[str, Any], guard: dict[str, Any], errors: list[st
         "calculation",
     ):
         _compile(p, f"web.search.{key}", search.get(key) or [], errors)
+    tiers = (harness.get("web") or {}).get("tiers") or {}
+    for key in ("concept", "fact"):
+        _compile(p, f"web.tiers.{key}", tiers.get(key) or [], errors)
+    _compile(p, "web.tiers.specificNumber", [tiers["specificNumber"]] if tiers.get("specificNumber") else [], errors)
     ver = harness.get("verify") or {}
     for key in ("claimSkipPatterns", "namePatterns"):
         _compile(p, f"verify.{key}", ver.get(key) or [], errors)
     conv = (harness.get("router") or {}).get("conversation") or {}
     for key in ("firstPatterns", "recallPatterns", "questionPatterns"):
         _compile(p, f"router.conversation.{key}", conv.get(key) or [], errors)
+    # feature 07: a cold refusal of a self-harm message (guardrails) and a false "I can't search" (harness)
+    _compile(p, "guard.supportSwap.selfHarm", (guard.get("supportSwap") or {}).get("selfHarmPatterns") or [], errors)
+    _compile(p, "guard.supportSwap.user", (guard.get("supportSwap") or {}).get("userPatterns") or [], errors)
+    _compile(p, "guard.supportSwap.userTopic", (guard.get("supportSwap") or {}).get("userTopicPatterns") or [], errors)
+    _compile(p, "guard.supportSwap.otherHarm", (guard.get("supportSwap") or {}).get("otherHarmPatterns") or [], errors)
+    _compile(p, "guard.supportSwap.you", (guard.get("supportSwap") or {}).get("secondPerson") or [], errors)
+    false_limits = (harness.get("quality") or {}).get("falseLimits") or {}
+    _compile(p, "quality.falseLimits", false_limits.get("patterns") or [], errors)
+    example_copy = (harness.get("quality") or {}).get("exampleCopy") or {}
+    _compile(p, "quality.exampleCopy", example_copy.get("patterns") or [], errors)
+    _compile(p, "quality.exampleScaffold", (harness.get("quality") or {}).get("exampleScaffold") or [], errors)
+    if false_limits.get("patterns") and not str(false_limits.get("repairMessage") or "").strip():
+        errors.append("harness.yaml: quality.falseLimits.repairMessage is required with patterns")
     _compile(p, "retrieval.overview", harness.get("retrieval", {}).get("overviewPatterns") or [], errors)
     _compile(p, "grounding.meta", harness.get("grounding", {}).get("metaPatterns") or [], errors)
     _compile(p, "grounding.specificFacts", harness.get("grounding", {}).get("specificFactPatterns") or [], errors)
-    for key in ("openers", "closers"):
+    _compile(p, "grounding.abstainTalk", harness.get("grounding", {}).get("abstainTalk") or [], errors)
+    _compile(p, "translateText.patterns", (harness.get("translateText") or {}).get("patterns") or [], errors)
+    for key in ("openers", "closers", "verdictHeadings", "hedges"):
         _compile(p, f"style.{key}", (harness.get("style") or {}).get(key) or [], errors)
+    _compile(
+        p,
+        "answerFormat.smallTalk",
+        ((harness.get("answerFormat") or {}).get("smallTalk") or {}).get("patterns") or [],
+        errors,
+    )
+    mcfg = harness.get("measure") or {}
+    _compile(p, "measure.questions", [str(q.get("pattern") or "") for q in mcfg.get("questions") or []], errors)
+    _compile(p, "measure.sourceTalk", mcfg.get("sourceTalk") or [], errors)
+    for kind, srcs in (mcfg.get("khmerQuantities") or {}).items():
+        _compile(p, f"measure.km.{kind}", srcs or [], errors)
+    for key in ("patterns", "preferencePatterns"):
+        _compile(
+            p,
+            f"answerFormat.advice.{key}",
+            ((harness.get("answerFormat") or {}).get("advice") or {}).get(key) or [],
+            errors,
+        )
     for key, srcs in ((harness.get("answerFormat") or {}).get("detect") or {}).items():
         _compile(p, f"answerFormat.{key}", srcs or [], errors)
+    _compile_pages(p, harness.get("pages") or {}, errors)
+    _compile(p, "chatState.notFollowUp", (harness.get("chatState") or {}).get("notFollowUp") or [], errors)
+    for kind, srcs in ((harness.get("identity") or {}).get("patterns") or {}).items():
+        _compile(p, f"identity.{kind}", srcs or [], errors)
+    _compile(
+        p,
+        "pages.passageInstructions",
+        ((harness.get("pages") or {}).get("checks") or {}).get("passageInstructionPatterns") or [],
+        errors,
+    )
+    _compile(p, "previousAnswer.continue", (harness.get("previousAnswer") or {}).get("continue") or [], errors)
+    _compile(
+        p,
+        "customInstructions.conflicts",
+        (harness.get("customInstructions") or {}).get("conflictPatterns") or [],
+        errors,
+    )
+    _compile(
+        p,
+        "customInstructions.echoLabels",
+        ((harness.get("customInstructions") or {}).get("echo") or {}).get("labelPatterns") or [],
+        errors,
+    )
+    for key, srcs in (((harness.get("customInstructions") or {}).get("format") or {}).get("patterns") or {}).items():
+        _compile(p, f"customInstructions.format.{key}", srcs or [], errors)
+    for lang, srcs in ((harness.get("previousAnswer") or {}).get("translateOnly") or {}).items():
+        _compile(p, f"previousAnswer.translateOnly.{lang}", srcs or [], errors)
+    for kind, srcs in ((harness.get("previousAnswer") or {}).get("rewrite") or {}).get("patterns", {}).items():
+        _compile(p, f"previousAnswer.rewrite.{kind}", srcs or [], errors)
     for rule in guard.get("rules") or []:
         _compile(p, f"guard.rule.{rule.get('id')}", rule.get("patterns") or [], errors)
         _compile(p, f"guard.except.{rule.get('id')}", rule.get("exceptPatterns") or [], errors)
+    _compile(p, "guard.injection.extraction", (guard.get("injection") or {}).get("extraction") or [], errors)
     for item in (guard.get("injection") or {}).get("patterns") or []:
         _compile(p, f"guard.injection.{item.get('id')}", [item["pattern"]], errors)
     for i, item in enumerate((guard.get("imagePolicy") or {}).get("blockPatterns") or []):
@@ -277,6 +345,179 @@ def _compile_all(harness: dict[str, Any], guard: dict[str, Any], errors: list[st
     if invisible:
         _compile(p, "guard.invisible", ["[" + "".join(invisible) + "]"], errors)
     return p
+
+
+def _compile_pages(p: dict[str, list[re.Pattern[str]]], pages: dict[str, Any], errors: list[str]) -> None:
+    """rules/harness.yaml → pages (app/harness/pages.py). `pages.open.<KIND>` is one pattern: a request verb, at most
+    `maxFillers` words that are not part words ("summary of", "title for"), then a document noun of that kind; the
+    groups `fill` and `noun` are read by the intent rule."""
+    intent = pages.get("intent") or {}
+    for key in (
+        "verbs",
+        "never",
+        "topicIntro",
+        "topicStrip",
+        "wordCount",
+        "pageCount",
+        "fromAnswer",
+        "fromAnswerAll",
+        "fromAnswerAbove",
+    ):
+        _compile(p, f"pages.intent.{key}", intent.get(key) or [], errors)
+    _compile(p, "pages.intent.webResearch", intent.get("webResearch") or [], errors)
+    _compile(p, "pages.intent.askAboutCancel", (intent.get("askAboutReply") or {}).get("cancel") or [], errors)
+    words_cfg = intent.get("fromAnswerWords") or {}
+    _compile(
+        p, "pages.intent.fromAnswerWords.kmNotRequest", (words_cfg.get("km") or {}).get("notRequest") or [], errors
+    )
+    for key in ("preambles", "trailers", "selfTalk", "metaPatterns"):
+        _compile(p, f"pages.{key}", pages.get(key) or [], errors)
+    for kind, srcs in (pages.get("kinds") or {}).items():
+        _compile(p, f"pages.kind.{kind}", srcs or [], errors)
+    outline = pages.get("outline") or {}
+    _compile(p, "pages.outline.opening", outline.get("opening") or [], errors)
+    for k, group in enumerate(outline.get("closing") or []):
+        _compile(p, f"pages.outline.closing.{k}", group or [], errors)
+    ins = pages.get("instruction") or {}
+    for key in (
+        "customVerbs",
+        "addSection",
+        "afterSection",
+        "wholePage",
+        "sectionWord",
+        "thisSection",
+        "namedSection",
+        "pageQuestion",
+        "pageWordCount",
+        "pageSectionCount",
+        "notInstruction",
+        "contradictions",
+        "pageRef",
+        "quotedText",
+        "deleteSection",
+        "newSectionEnd",
+        "newSectionStart",
+    ):
+        _compile(p, f"pages.instruction.{key}", ins.get(key) or [], errors)
+    for group in ("ops", "tones", "translateTo", "ordinals"):
+        for name, srcs in (ins.get(group) or {}).items():
+            _compile(p, f"pages.instruction.{group}.{name}", srcs or [], errors)
+    for name, part in (ins.get("namedParts") or {}).items():
+        _compile(p, f"pages.instruction.part.{name}", (part or {}).get("patterns") or [], errors)
+        _compile(p, f"pages.instruction.partHeading.{name}", (part or {}).get("headings") or [], errors)
+    for op in ins.get("order") or []:
+        if op not in (ins.get("ops") or {}):
+            errors.append(f"harness.yaml: pages.instruction.order names {op}, which has no patterns in ops")
+    verbs = "|".join(f"(?:{v})" for v in intent.get("verbs") or [])
+    parts = "|".join(re.escape(str(w)) for w in intent.get("partWords") or [])
+    n = int(intent.get("maxFillers", 4))
+    sep = r"[\s​]"
+    word = r"[^\s​.?!។:;]+"
+    filler = rf"(?:{sep}+(?!(?:{parts})\b){word})" if parts else rf"(?:{sep}+{word})"
+    for kind, srcs in (intent.get("open") or {}).items():
+        nouns = "|".join(f"(?:{s})" for s in srcs or [])
+        if not (verbs and nouns):
+            errors.append(f"harness.yaml: pages.intent.open.{kind} needs nouns and pages.intent.verbs needs verbs")
+            continue
+        _compile(p, f"pages.open.{kind}", [rf"(?:{verbs})(?P<fill>{filler}{{0,{n}}}?){sep}*(?P<noun>{nouns})"], errors)
+
+
+def _check_units(harness: dict[str, Any], errors: list[str]) -> None:
+    """tools.units: every factor (and offset) a positive exact number, each unit name used once (case ignored)."""
+    from fractions import Fraction
+
+    units = (harness.get("tools") or {}).get("units") or {}
+    where = "harness.yaml: tools.units"
+    seen: dict[str, str] = {}
+    for group, table in (units.get("groups") or {}).items():
+        for symbol, u in (table or {}).items():
+            try:
+                if Fraction(str((u or {}).get("factor"))) <= 0:
+                    errors.append(f"{where}.{group}.{symbol}: factor must be above 0")
+                Fraction(str((u or {}).get("offset", 0)))
+            except (ValueError, ZeroDivisionError):
+                errors.append(f"{where}.{group}.{symbol}: factor and offset must be numbers or fractions like 5/9")
+            for name in [str(symbol), *(str(x) for x in (u or {}).get("names") or [])]:
+                key = " ".join(name.split()).casefold()
+                owner = f"{group}.{symbol}"
+                if seen.get(key, owner) != owner:
+                    errors.append(f"{where}: the name {name!r} is used by {seen[key]} and {owner}")
+                seen[key] = owner
+
+
+def _check_calculator(harness: dict[str, Any], errors: list[str]) -> None:
+    """tools.calculator: operator words per symbol, word lists of strings, shapes whose template names only the
+    pattern's own groups (and {sum} / {n} for a `list` group)."""
+    c = (harness.get("tools") or {}).get("calculator") or {}
+    where = "harness.yaml: tools.calculator"
+    for sym, words in (c.get("operators") or {}).items():
+        if sym not in ("+", "-", "*", "/"):
+            errors.append(f"{where}.operators: unknown symbol {sym!r} (use + - * /)")
+        if not (isinstance(words, list) and all(isinstance(w, str) and w.strip() for w in words)):
+            errors.append(f"{where}.operators.{sym} must be a list of words")
+    ka = c.get("khmerAnswer")
+    if ka is not None and not (isinstance(ka, str) and "{input}" in ka and "{result}" in ka):
+        errors.append(f"{where}.khmerAnswer must contain {{input}} and {{result}}")
+    for key in ("percentWords", "ofWords", "cues", "fillerWords"):
+        v = c.get(key)
+        if v is not None and not (isinstance(v, list) and all(isinstance(w, str) and w.strip() for w in v)):
+            errors.append(f"{where}.{key} must be a list of words")
+    for i, s in enumerate(c.get("shapes") or []):
+        try:
+            rx = re.compile(str((s or {}).get("pattern") or ""), re.IGNORECASE)
+        except re.error as e:
+            errors.append(f"{where}.shapes[{i}]: bad pattern ({e})")
+            continue
+        names = set(rx.groupindex) | ({"sum", "n"} if "list" in rx.groupindex else set())
+        used = set(re.findall(r"\{(\w+)\}", str((s or {}).get("to") or "")))
+        if not used or used - names:
+            errors.append(f"{where}.shapes[{i}]: `to` must use only the groups {sorted(names)}")
+
+
+def _check_pages(harness: dict[str, Any], errors: list[str]) -> None:
+    """harness.yaml → pages: the shape app/harness/pages.py reads."""
+    pages = harness.get("pages")
+    if pages is None:
+        return
+    kinds = {"REPORT", "ESSAY", "ARTICLE", "GUIDE", "LETTER", "EMAIL", "CV", "NOTES", "STORY", "OTHER"}
+    for where, names in (
+        ("pages.kinds", (pages.get("kinds") or {}).keys()),
+        ("pages.intent.open", ((pages.get("intent") or {}).get("open") or {}).keys()),
+        ("pages.singleKinds", pages.get("singleKinds") or []),
+        ("pages.templates", [k for k in (pages.get("templates") or {}) if k != "single"]),
+    ):
+        bad = sorted(set(names) - kinds)
+        if bad:
+            errors.append(f"harness.yaml: {where} has unknown kinds {bad}")
+    if "OTHER" not in (pages.get("templates") or {}) or "single" not in (pages.get("templates") or {}):
+        errors.append("harness.yaml: pages.templates needs OTHER and single")
+    tier_keys = (
+        "outputTokens",
+        "sectionWords",
+        "maxSections",
+        "outlineTokens",
+        "gistTokens",
+        "tailChars",
+        "selectionTokens",
+        "repairReserve",
+    )
+    tiers = pages.get("tiers") or {}
+    for name in ("LARGE", "SMALL"):
+        t = tiers.get(name) or {}
+        missing = [k for k in tier_keys if not (isinstance(t.get(k), int) and t[k] > 0)]
+        if missing:
+            errors.append(f"harness.yaml: pages.tiers.{name} needs positive whole numbers for {missing}")
+        elif t["maxSections"] > 8:
+            errors.append(f"harness.yaml: pages.tiers.{name}.maxSections is at most 8")
+    for name in ("SHORT", "NORMAL", "LONG"):
+        rng = (pages.get("length") or {}).get(name) or {}
+        if not (isinstance(rng.get("min"), int) and isinstance(rng.get("max"), int) and 1 <= rng["min"] <= rng["max"]):
+            errors.append(f"harness.yaml: pages.length.{name} needs 1 <= min <= max")
+    if any(s.strip() == "## " or s == "\n## " for s in pages.get("stops") or []):
+        errors.append("harness.yaml: pages.stops must not stop at a '## ' line (headings inside a section)")
+    attempts = pages.get("maxAttempts") or {}
+    if not all(isinstance(attempts.get(k), int) and attempts[k] >= 1 for k in ("PAGE_OUTLINE", "text")):
+        errors.append("harness.yaml: pages.maxAttempts needs PAGE_OUTLINE and text (at least 1)")
 
 
 def _suite_clock(raw: Any, where: str, errors: list[str]) -> dict[str, str] | None:
@@ -513,6 +754,9 @@ def load_rules(rules_dir: Path, app_name: str = "Lumen") -> Rules:
 
     _check_catalog(catalog, guardrails, errors)
     _check_web(harness, errors)
+    _check_pages(harness, errors)
+    _check_calculator(harness, errors)
+    _check_units(harness, errors)
     if errors:
         raise RulesInvalid(errors)
     return Rules(

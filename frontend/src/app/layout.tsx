@@ -7,6 +7,7 @@ import { PerfTierAttribute } from "@/lib/performance";
 import { localeBootScript } from "@/i18n/config";
 import { LocaleSync } from "@/i18n/provider";
 import { chatWidthBootScript } from "@/lib/chat-width";
+import { readingBootScript } from "@/lib/reading-boot";
 import { cn } from "@/lib/utils";
 import "./globals.css";
 
@@ -46,6 +47,8 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
       <head>
         {/* Saved chat width, applied before paint (constant script, no user input). */}
         <script dangerouslySetInnerHTML={{ __html: chatWidthBootScript }} />
+        {/* Saved answer text size and line width, applied before paint (constant script, no user input). */}
+        <script dangerouslySetInnerHTML={{ __html: readingBootScript }} />
         {/* Saved language, applied before paint (constant script, no user input). */}
         <script dangerouslySetInnerHTML={{ __html: localeBootScript }} />
       </head>

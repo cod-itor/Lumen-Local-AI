@@ -5,10 +5,12 @@ import com.learnai.dto.response.ChunkDto;
 import com.learnai.dto.response.DocumentDto;
 import com.learnai.dto.response.DocumentTextDto;
 import com.learnai.dto.response.PageResponse;
+import com.learnai.dto.response.PageSourceTextDto;
 import com.learnai.dto.response.UploadResponse;
 import com.learnai.entity.Document;
 import com.learnai.security.CurrentUser;
 import com.learnai.service.DocumentService;
+import com.learnai.service.PageFileService;
 import com.learnai.storage.FileStorage;
 import lombok.RequiredArgsConstructor;
 import org.springframework.core.io.FileSystemResource;
@@ -39,6 +41,7 @@ public class DocumentController {
 
     private final DocumentService documents;
     private final FileStorage storage;
+    private final PageFileService pageFiles;
 
     @PostMapping(consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     @ResponseStatus(HttpStatus.CREATED)
@@ -69,6 +72,12 @@ public class DocumentController {
                 .header(HttpHeaders.CACHE_CONTROL, "private, max-age=86400")
                 .header("X-Content-Type-Options", "nosniff")
                 .body(new FileSystemResource(storage.resolve(d.getStoragePath())));
+    }
+
+    /** §6.13: the file's text to open as a page; creates nothing. */
+    @GetMapping("/{id}/page-source")
+    public PageSourceTextDto pageSource(@AuthenticationPrincipal CurrentUser user, @PathVariable UUID id) {
+        return pageFiles.pageSource(user.id(), id);
     }
 
     @GetMapping("/{id}/text")

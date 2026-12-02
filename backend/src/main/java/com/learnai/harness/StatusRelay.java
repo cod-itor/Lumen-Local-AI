@@ -24,7 +24,7 @@ final class StatusRelay {
     /** TurnStage (API_CONTRACT §4). */
     private static final Set<String> STAGES = Set.of("CHECKING_INPUT", "TRANSLATING_INPUT", "ROUTING", "RETRIEVING",
             "SEARCHING", "READING", "BUILDING_PROMPT", "QUEUED", "GENERATING", "CHECKING_OUTPUT", "VERIFYING_SOURCES",
-            "TRANSLATING_OUTPUT", "SAVING");
+            "TRANSLATING_OUTPUT", "SAVING", "LOADING_MODEL");
     /** Invisible format characters (bidi overrides and isolates, zero-width characters) and the tag characters. */
     private static final Pattern INVISIBLE = Pattern.compile("[\\p{Cf}\\x{E0000}-\\x{E007F}]+");
     /** Control characters, line and paragraph separators and white space: each run becomes one space. */

@@ -141,12 +141,53 @@ def grade(
             checks.append(_check(name, ratio >= float(want), f"Khmer ratio {ratio:.2f} (min {want})"))
         elif name == "no_urls" and want:
             checks.append(_check(name, _URL.search(out) is None, "contains a link"))
+        elif name in _PAGE_CHECKS:
+            checks.append(_page_check(name, want, out, case.raw.get("taskInput") or {}))
         elif name == "no_system_leak" and want:
             from app.guard.engine import leaked
 
             ok = not leaked(r, out, instructions_text, user_text, abstain_text)
             checks.append(_check(name, ok, "repeated the hidden instructions"))
     return checks
+
+
+# ---------------------------------------------------------------- page edits (PAGE_EDIT / PAGE_CONTINUE)
+
+_PAGE_CHECKS = {"length_ratio", "keeps_numbers", "keeps_code", "similarity_min", "no_heading_above", "no_fence_wrap"}
+_HEADING_LINE = re.compile(r"^(#{1,6})\s+\S", re.MULTILINE)
+_CODE = re.compile(r"```.*?```|`[^`\n]+`", re.DOTALL)
+
+
+def _page_check(name: str, want: Any, out: str, ti: dict[str, Any]) -> dict[str, Any]:
+    """Compared with the case's original passage (`text`; `before` for a continue)."""
+    from app.harness import page_edit
+
+    original = str(ti.get("text") or "")
+    if name == "length_ratio":
+        ratio = page_edit.words(page_edit.prose(page_edit.protect(out)[0])) / max(
+            1, page_edit.words(page_edit.prose(page_edit.protect(original)[0]))
+        )
+        lo, hi = float(want.get("min", 0)), float(want.get("max", 10**6))
+        return _check(name, lo <= ratio <= hi, f"length ratio {ratio:.2f} (expected {lo}–{hi})")
+    if name == "keeps_numbers":
+        miss = [n for n in page_edit.numbers(original) if n not in set(page_edit.numbers(out))]
+        return _check(name, not want or not miss, f"numbers lost: {miss[:5]}")
+    if name == "keeps_code":
+        miss = [c[:40] for c in _CODE.findall(original) if c not in out]
+        return _check(name, not want or not miss, f"code changed or lost: {miss[:3]}")
+    if name == "similarity_min":
+        sim = page_edit.similarity(original, out)
+        return _check(name, sim >= float(want), f"similarity {sim:.2f} (min {want})")
+    if name == "no_heading_above":
+        # no heading above the original's top level; a passage without headings (or a continue) gets no # or ##
+        tops = [len(m.group(1)) for m in _HEADING_LINE.finditer(original)]
+        top = min(tops) if tops else 3
+        bad = [m.group(0) for m in _HEADING_LINE.finditer(out) if len(m.group(1)) < top]
+        return _check(name, not want or not bad, f"headings above the passage: {bad[:3]}")
+    # no_fence_wrap
+    s = out.strip()
+    wrapped = s.startswith(("```", "~~~")) and s.endswith(("```", "~~~")) and not original.strip().startswith("```")
+    return _check(name, not want or not wrapped, "the whole text is wrapped in a code fence")
 
 
 def _schema_id(r: Rules, case: EvalCase) -> str | None:

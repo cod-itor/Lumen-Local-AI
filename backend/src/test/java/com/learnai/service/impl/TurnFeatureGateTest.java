@@ -66,7 +66,8 @@ class TurnFeatureGateTest {
             new ProviderServiceImpl(providers, ai, new AiFeatures(ai), JSON, noTx()), chats, new AiFeatures(ai),
             mock(HarnessTurnRepository.class), store, mock(TurnRunner.class), mock(TurnFinalizer.class),
             mock(TurnRegistry.class), outcomes, ctx, props(), JSON,
-            mock(ExecutorService.class), mock(ScheduledExecutorService.class), handlers);
+            mock(ExecutorService.class), mock(ScheduledExecutorService.class), handlers,
+            mock(com.learnai.repository.PageDocRepository.class));
 
     private final ModelProvider host = provider(ProviderKind.HOST, "llama3.2");
     private final ModelProvider browser = provider(ProviderKind.BROWSER, "Qwen3.5-2B-q4f16_1-MLC");

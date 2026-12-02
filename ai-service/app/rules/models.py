@@ -16,6 +16,10 @@ Task = Literal[
     "LEARN_PLAN",
     "LEARN_STEP",
     "QUIZ",
+    "PAGE_OUTLINE",
+    "PAGE_SECTION",
+    "PAGE_EDIT",
+    "PAGE_CONTINUE",
     "INTERNAL",
 ]
 TASKS: set[str] = {
@@ -27,8 +31,14 @@ TASKS: set[str] = {
     "LEARN_PLAN",
     "LEARN_STEP",
     "QUIZ",
+    "PAGE_OUTLINE",
+    "PAGE_SECTION",
+    "PAGE_EDIT",
+    "PAGE_CONTINUE",
     "INTERNAL",
 }
+#: Page tasks (docs/API_CONTRACT.md §4.13): their own prepare (app/harness/pages.py) and finalize.
+PAGE_TASKS = frozenset({"PAGE_OUTLINE", "PAGE_SECTION", "PAGE_EDIT", "PAGE_CONTINUE"})
 PIPELINES: set[str | None] = {"CHAT", "RAG", "WEB", None}
 OUTPUTS = {"text", "json"}
 REFERENCE_DATA = {"none", "documents", "web", "lesson"}

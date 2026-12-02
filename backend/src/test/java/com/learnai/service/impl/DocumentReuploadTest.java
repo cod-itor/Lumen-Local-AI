@@ -51,7 +51,8 @@ class DocumentReuploadTest {
     private final FileStorage storage = mock(FileStorage.class);
     private final AiServiceClient ai = mock(AiServiceClient.class);
     private final DocumentServiceImpl service = new DocumentServiceImpl(documents, images, jobs, mock(JobService.class),
-            storage, props(), ai, new AiFeatures(ai), mock(JdbcTemplate.class), noTx(), JSON);
+            storage, props(), ai, new AiFeatures(ai), mock(JdbcTemplate.class), noTx(), JSON,
+            mock(com.learnai.repository.PageDocRepository.class));
     private final MockMultipartFile notes = new MockMultipartFile("file", "notes.txt", "text/plain", BYTES);
 
     @BeforeEach

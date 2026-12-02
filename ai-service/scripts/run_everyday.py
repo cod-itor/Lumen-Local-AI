@@ -243,6 +243,7 @@ def record(item: dict[str, Any], setup_answers: list[dict[str, str]], res: dict[
         "outputLanguage": ctx.get("outputLanguage"),
         "answerLanguage": detect_language(answer, rules().harness) if answer.strip() else None,
         "sources": sorted({s.get("siteName") or "" for s in ctx.get("sources") or []} - {""}),
+        "sourceCount": len(ctx.get("sources") or []),  # for scripts/score_everyday.py: [n] above it is invalid
         "grounding": res.get("grounding"),
         "attempts": res.get("attempts", 0),
         "ttftS": round(res["ttft"], 2) if res.get("ttft") is not None else None,

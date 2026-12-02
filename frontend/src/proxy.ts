@@ -10,7 +10,7 @@ import { DEMO, DEMO_COOKIE } from "@/lib/demo/mode";
  * /api/auth, so pages can't see it). The backend still checks every API call; a session that can't be refreshed
  * gets its cookies cleared by /api/auth/refresh, so this guard can never bounce between /login and /chat.
  */
-const APP = ["/chat", "/documents", "/image", "/learn", "/settings", "/test"];
+const APP = ["/chat", "/documents", "/image", "/learn", "/pages", "/settings", "/test"];
 const PUBLIC_ONLY = ["/", "/login", "/signup", "/forgot-password", "/verify", "/reset-password"];
 
 const under = (path: string, base: string) => path === base || path.startsWith(`${base}/`);
@@ -54,6 +54,7 @@ export const config = {
     "/documents/:path*",
     "/image/:path*",
     "/learn/:path*",
+    "/pages/:path*",
     "/settings/:path*",
     "/test/:path*",
   ],

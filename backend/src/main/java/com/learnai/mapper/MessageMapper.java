@@ -3,6 +3,7 @@ package com.learnai.mapper;
 import com.learnai.dto.response.ChatDto;
 import com.learnai.dto.response.MessageDto;
 import com.learnai.entity.Chat;
+import com.learnai.entity.Feedback;
 import com.learnai.entity.Message;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.JsonNode;
@@ -22,8 +23,14 @@ public class MessageMapper {
     }
 
     public MessageDto toDto(Message m) {
+        return toDto(m, null);
+    }
+
+    /** With the message's row of {@code feedback} (null = not rated): `meta.feedback` is always read from the table. */
+    public MessageDto toDto(Message m, Feedback f) {
         ObjectNode meta = m.getMeta() instanceof ObjectNode o ? o.deepCopy() : json.createObjectNode();
-        if (!meta.has("feedback")) meta.putNull("feedback");
+        if (f == null) meta.putNull("feedback");
+        else meta.putObject("feedback").put("rating", (int) f.getRating()).put("reason", f.getReason());
         JsonNode translations = m.getTranslations() == null ? json.createObjectNode() : m.getTranslations();
         return new MessageDto(m.getId(), m.getChatId(), m.getParentId(), m.getRole(), m.getContent(),
                 m.getOriginalContent(), translations, m.getStatus(), meta, m.getCreatedAt());

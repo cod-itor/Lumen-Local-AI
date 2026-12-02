@@ -159,7 +159,10 @@ def strip_translation_notes(text: str) -> str:
     from app.web.trust import strip_reader_lines
 
     if state._rules is not None:  # the web trust and freshness lines (rules/harness.yaml → web)
-        text = strip_reader_lines(text, state._rules)
+        from app.harness.disagree import strip as strip_disagree
+        from app.harness.measure import strip as strip_measure
+
+        text = strip_measure(strip_disagree(strip_reader_lines(text, state._rules), state._rules), state._rules)
     return text
 
 
@@ -484,8 +487,26 @@ async def get(force: bool = False) -> Features:
                 probe = _probe = await take_probe(get_settings())
     cached = _cached
     if cached is None or cached.probe is not probe:
-        cached = _cached = evaluate(get_settings(), probe)
+        cached = _cached = await _any_chat_model(evaluate(get_settings(), probe), get_settings())
     return cached
+
+
+async def _any_chat_model(f: Features, s: Settings) -> Features:
+    """Host chat is on when any installed model can chat, not only OLLAMA_CHAT_MODEL (backend 2026-12-02: with the
+    default removed and another model installed, the owner must still be able to pick that one). Decided from
+    Ollama's own /api/show capabilities."""
+    if f.flags["hostChat"] or f.causes.get("hostChat") != NOT_INSTALLED or not f.probe.ollama_tags:
+        return f
+    if not host_chat_switch(s):
+        return f
+    from app.models import host_models
+
+    if not await host_models.from_tags(f.probe.ollama_tags, s.ollama_chat_model):
+        return f
+    flags = {**f.flags, "hostChat": True}
+    drop = {k: v for k, v in f.reasons.items() if k != "hostChat"}
+    causes = {k: v for k, v in f.causes.items() if k != "hostChat"}
+    return Features(flags=flags, reasons=drop, causes=causes, programs=f.programs, probe=f.probe)
 
 
 def refusal(name: str, f: Features | None = None) -> dict:

@@ -19,6 +19,12 @@ const COMMANDS = [
   },
 ];
 const MORE_COMMANDS = ["./start.sh --status", "./start.sh --stop"];
+/** The one-line installer (install.sh in the repo) and the `lumen` command it adds. */
+const INSTALL_LINE = "curl -fsSL https://raw.githubusercontent.com/cod-itor/Lumen-Local-AI/main/install.sh | sh";
+const CLONE = [
+  { command: "git clone https://github.com/cod-itor/Lumen-Local-AI.git", comment: "" },
+  { command: "cd Lumen-Local-AI", comment: "" },
+];
 
 const en: LandingContent = {
   nav: [
@@ -390,13 +396,26 @@ const en: LandingContent = {
   },
   setup: {
     eyebrow: "SET UP",
-    title: "Set it up on your Mac",
+    title: "Install it on your laptop",
     subtitle:
-      "macOS on Apple Silicon (built and tested on an M1 Pro with 16 GB). The setup script checks your computer first and installs only the features you pick.",
+      "Lumen is open source. One line installs it, then type lumen to start it. macOS and Linux (Windows through WSL). It needs git. Setup downloads the models, so the first run takes a while. Built and tested on an M1 Pro Mac with 16 GB.",
     commands: COMMANDS,
     more: "From another terminal:",
     moreCommands: MORE_COMMANDS,
-    link: { label: "Read the README on GitHub", href: GITHUB, icon: "landing-code", external: true },
+    link: { label: "See the code on GitHub", href: GITHUB, icon: "landing-code", external: true },
+    install: {
+      lead: "Paste this into a terminal:",
+      oneLine: INSTALL_LINE,
+      steps: [
+        { command: "lumen setup", text: "scans your computer and lets you choose what to install" },
+        { command: "lumen", text: "starts Lumen and opens it in your browser" },
+      ],
+      byHand: "Or do it by hand",
+      cloneCommands: CLONE,
+      copy: "Copy",
+      copied: "Copied",
+      copyLabel: "Copy {command}",
+    },
   },
   cta: {
     title: "Start learning with your own private AI",
@@ -783,13 +802,26 @@ const km: LandingContent = {
   },
   setup: {
     eyebrow: "ដំឡើង",
-    title: "ដំឡើងវាលើ Mac របស់អ្នក",
+    title: "ដំឡើងវាលើកុំព្យូទ័រយួរដៃរបស់អ្នក",
     subtitle:
-      "macOS លើ Apple Silicon (បង្កើត និងសាកល្បងលើ M1 Pro ដែលមាន 16 GB)។ ស្គ្រីបដំឡើងពិនិត្យកុំព្យូទ័ររបស់អ្នកជាមុន ហើយដំឡើងតែមុខងារដែលអ្នកជ្រើសប៉ុណ្ណោះ។",
+      "Lumen ជាកូដបើកចំហ។ បន្ទាត់មួយដំឡើងវា បន្ទាប់មកវាយ lumen ដើម្បីបើកវា។ macOS និង Linux (Windows តាមរយៈ WSL)។ ត្រូវការ git។ ការដំឡើងទាញយកម៉ូដែល ដូច្នេះការបើកលើកដំបូងចំណាយពេលបន្តិច។ បង្កើត និងសាកល្បងលើ Mac M1 Pro ដែលមាន 16 GB។",
     commands: COMMANDS,
     more: "ពីទែមីណាល់មួយទៀត៖",
     moreCommands: MORE_COMMANDS,
-    link: { label: "អាន README នៅលើ GitHub", href: GITHUB, icon: "landing-code", external: true },
+    link: { label: "មើលកូដនៅលើ GitHub", href: GITHUB, icon: "landing-code", external: true },
+    install: {
+      lead: "បិទភ្ជាប់បន្ទាត់នេះក្នុងទែមីណាល់៖",
+      oneLine: INSTALL_LINE,
+      steps: [
+        { command: "lumen setup", text: "ពិនិត្យកុំព្យូទ័ររបស់អ្នក ហើយឱ្យអ្នកជ្រើសអ្វីដែលត្រូវដំឡើង" },
+        { command: "lumen", text: "បើក Lumen ហើយបើកវាក្នុងកម្មវិធីរុករករបស់អ្នក" },
+      ],
+      byHand: "ឬធ្វើដោយដៃ",
+      cloneCommands: CLONE,
+      copy: "ចម្លង",
+      copied: "បានចម្លង",
+      copyLabel: "ចម្លង {command}",
+    },
   },
   cta: {
     title: "ចាប់ផ្ដើមរៀនជាមួយ AI ឯកជនរបស់អ្នក",

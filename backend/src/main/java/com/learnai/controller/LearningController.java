@@ -2,6 +2,8 @@ package com.learnai.controller;
 
 import com.learnai.dto.request.LearningRequests;
 import com.learnai.dto.response.LearningDtos.LearningPathDto;
+import com.learnai.dto.response.LearningDtos.LearningStatsDto;
+import com.learnai.dto.response.LearningDtos.MistakesDto;
 import com.learnai.dto.response.LearningDtos.LearningStepDto;
 import com.learnai.dto.response.LearningDtos.QuizDto;
 import com.learnai.dto.response.LearningDtos.QuizResultDto;
@@ -51,6 +53,16 @@ public class LearningController {
     @GetMapping("/api/learning-paths/{id}")
     public LearningPathDto get(@AuthenticationPrincipal CurrentUser user, @PathVariable UUID id) {
         return learning.get(user.id(), id);
+    }
+
+    @GetMapping("/api/learning-paths/{id}/mistakes")
+    public MistakesDto mistakes(@AuthenticationPrincipal CurrentUser user, @PathVariable UUID id) {
+        return learning.mistakes(user.id(), id);
+    }
+
+    @GetMapping("/api/learning/stats")
+    public LearningStatsDto stats(@AuthenticationPrincipal CurrentUser user) {
+        return learning.stats(user.id());
     }
 
     @DeleteMapping("/api/learning-paths/{id}")

@@ -5,16 +5,19 @@ import { useEffect, useState } from "react";
 import { ModelNotice } from "@/components/app/setup-notice";
 import { useMessages, useTranslate } from "@/i18n/provider";
 import { api, ApiError } from "@/lib/api";
+import { useErrorText } from "@/lib/error-text";
 import { useChatModel } from "@/lib/chat-model";
 import { cn } from "@/lib/utils";
 import type { LearningPathDto, PageResponse } from "@/types/api";
 import { LearnPath } from "./learn-path";
+import { LearnStats } from "./learn-stats";
 import { DUR, EASE } from "@/lib/motion";
 
 
 /** The Learn tab (FRONTEND.md §7.6): your paths, a new goal, and the open path. */
 export function LearnHome() {
   const m = useMessages().app.learn.live;
+  const errText = useErrorText();
   const t = useTranslate();
   const model = useChatModel();
   const [paths, setPaths] = useState<LearningPathDto[] | null>(null);
@@ -22,6 +25,7 @@ export function LearnHome() {
   const [goal, setGoal] = useState("");
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<{ text: string; support: boolean } | null>(null);
+  const [focus, setFocus] = useState<{ pathId: string; stepId: string; n: number } | null>(null);
 
   useEffect(() => {
     let alive = true;
@@ -62,8 +66,8 @@ export function LearnHome() {
     } catch (e) {
       if (e instanceof ApiError && e.code === "GUARD_BLOCKED") {
         const d = (e.details ?? {}) as { action?: string; refusal?: string };
-        setError({ text: d.refusal || e.message, support: d.action === "SUPPORT" });
-      } else setError({ text: e instanceof ApiError ? e.message : m.failed, support: false });
+        setError({ text: d.refusal || errText(e), support: d.action === "SUPPORT" });
+      } else setError({ text: errText(e), support: false });
     } finally {
       setCreating(false);
     }
@@ -128,6 +132,16 @@ export function LearnHome() {
         </form>
 
         {paths && paths.length > 0 && (
+          <LearnStats
+            version={paths.map((p) => p.updatedAt).join(",")}
+            onStudy={(pathId, stepId) => {
+              setFocus((f) => ({ pathId, stepId, n: (f?.n ?? 0) + 1 }));
+              open(pathId);
+            }}
+          />
+        )}
+
+        {paths && paths.length > 0 && (
           <nav aria-label={m.yourPaths} className="flex flex-col gap-1">
             <span className="px-2 text-[11.5px] font-semibold tracking-[0.2px] text-subtle uppercase">{m.yourPaths}</span>
             {paths.map((p) => (
@@ -156,7 +170,12 @@ export function LearnHome() {
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         <ModelNotice model={model} className="mx-auto mb-3 max-w-[560px]" />
         {current ? (
-          <LearnPath key={current.id} initial={current} onChange={onChange} />
+          <LearnPath
+            key={focus?.pathId === current.id ? `${current.id}:${focus.n}` : current.id}
+            initial={current}
+            onChange={onChange}
+            focusStepId={focus?.pathId === current.id ? focus.stepId : undefined}
+          />
         ) : (
           <motion.div
             initial={{ opacity: 0, y: 8 }}

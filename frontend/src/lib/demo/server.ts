@@ -2,6 +2,7 @@ import type {
   AspectRatio,
   AuthResponse,
   ChatDto,
+  ChatSearchHitDto,
   EvalCategory,
   EvalResultDto,
   HarnessTurnRequest,
@@ -22,11 +23,15 @@ import type {
   SourceDto,
   TurnDto,
   TurnResult,
+  ToolResultDto,
   UserDto,
+  MetricsSummaryDto,
+  ModelUsageDto,
 } from "@/types/api";
 import * as C from "./content";
 import { db, now, save, uid, type DemoDocument, type DemoEvalRun, type UserData } from "./db";
 import { extractText } from "./extract";
+import * as Pages from "./pages";
 import { rulesDto, rulesOffMeta, setDisabled } from "./rules";
 import { DEMO_ACCOUNT, DEMO_COOKIE } from "./mode";
 import { DemoHttpError, errorResponse, fail, json, sleep, sse, type Emit } from "./http";
@@ -98,6 +103,7 @@ function defaultSettings(): SettingsDto {
   return {
     theme: "SYSTEM", uiLanguage: "EN", outputLanguage: "EN", answerLength: "NORMAL", temperature: null,
     askBeforeSearch: false, guardProfile: "STANDARD", timezone: tz, showSpeedStats: true, defaultProviderId: null,
+    aboutMe: null, howToAnswer: null,
   };
 }
 
@@ -114,11 +120,16 @@ function provider(name: string, kind: ProviderDto["kind"], model: string, isDefa
     lastTestedAt: kind === "HOST" ? now() : null, lastTestMessage: null, modelProfile: PROFILE,
     features: { chat: true, documents: true, webSearch: true, learning: true, images: kind === "HOST" },
     createdAt: now(),
+    available: true, // the demo never uninstalls a model
   };
 }
 
 function settingsOf(u: UserData): SettingsDto {
-  return { ...u.settings, defaultProviderId: u.providers.find((p) => p.isDefault)?.id ?? null };
+  return {
+    ...u.settings, defaultProviderId: u.providers.find((p) => p.isDefault)?.id ?? null,
+    // Demo data saved before custom instructions existed has no such fields.
+    aboutMe: u.settings.aboutMe ?? null, howToAnswer: u.settings.howToAnswer ?? null,
+  };
 }
 
 const chatDto = (_u: UserData, c: ChatDto): ChatDto => ({ ...c });
@@ -238,16 +249,69 @@ on("GET", "/api/auth/me", (_c, u, me) => json({ user: me, settings: settingsOf(u
 on("DELETE", "/api/users/me", ({ body }, _u, me) => {
   const a = db.me();
   if (!a || a.password !== str(body.password)) fail(401, "INVALID_CREDENTIALS", "Wrong password.");
+  Pages.clearDemoPages(me.id);
   db.removeAccount(me.id);
   setHint(false);
   return json(null, 204);
+});
+
+// Ticket 11 "Your data": usage numbers and the export. The demo export is one JSON file (the real one is a zip).
+const DEMO_STORAGE_LIMIT = 550 * 1024 * 1024;
+const demoExports = new Map<string, number>();
+async function demoPageList(u: UserData, me: UserDto) {
+  const r = (await Pages.listPages(u, me, new URLSearchParams("size=100")).json()) as { items: unknown[]; totalItems: number };
+  return r;
+}
+on("GET", "/api/users/me/usage", async (_c, u, me) =>
+  json({
+    storageBytes: u.documents.reduce((n, d) => n + (d.sizeBytes || 0), 0),
+    storageLimitBytes: DEMO_STORAGE_LIMIT,
+    chats: u.chats.length,
+    documents: u.documents.length,
+    images: u.images.length,
+    pages: (await demoPageList(u, me)).totalItems,
+    learningPaths: u.paths.length,
+  }),
+);
+on("GET", "/api/users/me/export", async (_c, u, me) => {
+  const last = demoExports.get(me.id) ?? 0;
+  const wait = Math.ceil((last + 3_600_000 - Date.now()) / 1000);
+  if (wait > 0) fail(429, "RATE_LIMITED", "You can download your data once an hour.", { retryAfterSeconds: wait });
+  demoExports.set(me.id, Date.now());
+  const day = now().slice(0, 10);
+  const body = {
+    exportedAt: now(),
+    user: { id: me.id, name: me.name, email: me.email },
+    settings: settingsOf(u),
+    chats: u.chats.map((c) => ({ ...c, messages: u.messages.filter((m) => m.chatId === c.id) })),
+    projects: u.projects,
+    documents: u.documents.map(publicDoc),
+    images: u.images,
+    learningPaths: u.paths,
+    quizzes: u.quizzes,
+    modelTestRuns: u.evalRuns,
+    pages: (await demoPageList(u, me)).items,
+  };
+  return new Response(JSON.stringify(body, null, 2), {
+    status: 200,
+    headers: { "Content-Type": "application/json", "Content-Disposition": `attachment; filename="lumen-export-${day}.json"` },
+  });
 });
 
 // ---- settings ----------------------------------------------------------------------------------------------------
 
 on("GET", "/api/settings", (_c, u) => json(settingsOf(u)));
 on("PATCH", "/api/settings", ({ body }, u) => {
-  const { defaultProviderId, ...rest } = body as Partial<SettingsDto>;
+  const { defaultProviderId, aboutMe, howToAnswer, ...rest } = body as Partial<SettingsDto>;
+  // Custom instructions (API_CONTRACT): absent or null = unchanged; trimmed; blank clears; > 1500 code points or NUL → 400.
+  const instructions: Partial<SettingsDto> = {};
+  for (const [key, v] of [["aboutMe", aboutMe], ["howToAnswer", howToAnswer]] as const) {
+    if (v == null) continue;
+    if (typeof v !== "string" || [...v].length > 1500 || v.includes("\0")) invalid({ [key]: "At most 1500 characters" });
+    const t = v.trim();
+    instructions[key] = t ? t : null;
+  }
+  u.settings = { ...u.settings, ...instructions };
   if (defaultProviderId) {
     find(u.providers, defaultProviderId, "provider");
     u.providers.forEach((p) => (p.isDefault = p.id === defaultProviderId));
@@ -272,6 +336,39 @@ on("GET", "/api/chats", ({ q }, u) => {
     .sort(byUpdated)
     .map((c) => chatDto(u, c));
   return json(page(items, q));
+});
+
+// GET /api/chats/search (API_CONTRACT): title or message text contains q (plain substring, case-insensitive); the
+// chat's newest matching message with ~60 characters each side; sorted by updatedAt. Registered before /api/chats/{id}.
+on("GET", "/api/chats/search", ({ q }, u) => {
+  const term = (q.get("q") ?? "").trim();
+  if (term.length < 1 || term.length > 200) invalid({ q: "1 to 200 characters" });
+  const tab = q.get("tab");
+  const low = term.toLowerCase();
+  const hits: ChatSearchHitDto[] = [];
+  for (const chat of [...u.chats].filter((c) => !tab || c.tab === tab).sort(byUpdated)) {
+    const titleMatch = chat.title.toLowerCase().includes(low);
+    const msg = u.messages
+      .filter((m) => m.chatId === chat.id && m.content.toLowerCase().includes(low))
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
+    if (!titleMatch && !msg) continue;
+    let snippet: string | null = null;
+    let matchStart: number | null = null;
+    if (msg) {
+      const text = msg.content.replace(/\s+/g, " ").trim();
+      const at = text.toLowerCase().indexOf(low);
+      const start = Math.max(0, at - 60);
+      const end = Math.min(text.length, at + term.length + 60);
+      const head = start > 0 ? "…" : "";
+      snippet = `${head}${text.slice(start, end)}${end < text.length ? "…" : ""}`;
+      matchStart = at < 0 ? null : head.length + at - start;
+    }
+    hits.push({
+      chat: chatDto(u, chat), titleMatch, messageId: msg?.id ?? null, snippet,
+      matchStart, matchLength: matchStart == null ? null : term.length,
+    });
+  }
+  return json(page(hits, q));
 });
 
 on("POST", "/api/chats", ({ body }, u) => {
@@ -321,6 +418,48 @@ on("GET", "/api/chats/{id}/messages", ({ m }, u) => {
   return json({ chatId: c.id, activeLeafId: c.activeLeafId, messages });
 });
 
+// ---- pages (stage 1; ./pages.ts keeps them in their own storage key) ----
+on("GET", "/api/pages/limits", () => Pages.pageLimits());
+on("GET", "/api/pages", ({ q }, u, me) => Pages.listPages(u, me, q));
+on("POST", "/api/pages", ({ body }, u, me) => Pages.createPage(u, me, body));
+on("GET", "/api/pages/{id}", ({ m }, u, me) => Pages.getPage(u, me, m[1]));
+on("PATCH", "/api/pages/{id}", ({ m, body }, u, me) => Pages.savePage(u, me, m[1], body));
+on("DELETE", "/api/pages/{id}", ({ m, q }, u, me) => Pages.deletePage(u, me, m[1], q));
+on("GET", "/api/pages/{id}/versions", ({ m }, u, me) => Pages.listVersions(u, me, m[1]));
+on("POST", "/api/pages/{id}/versions", ({ m, body }, u, me) => Pages.createVersion(u, me, m[1], body));
+on("GET", "/api/pages/{id}/versions/{id}", ({ m }, u, me) => Pages.getVersion(u, me, m[1], m[2]));
+on("POST", "/api/pages/{id}/versions/{id}/restore", ({ m, body }, u, me) => Pages.restoreVersion(u, me, m[1], m[2], body));
+on("GET", "/api/pages/{id}/export", ({ m, q }, u, me) => Pages.exportPage(u, me, m[1], q));
+// Owner request: a page's Markdown copy in Documents, ingested like an upload (one copy per page, replaced in place).
+on("POST", "/api/pages/{id}/document", ({ m }, u, me) => {
+  const src = Pages.pageForCopy(me, m[1]);
+  const text = src.content;
+  const pages = [text];
+  const chunks = C.chunkPages(pages).map((c) => ({ id: uid(), ...c }));
+  const name = `${src.title.replace(/[\\/:*?"<>|\u0000-\u001f]+/g, " ").trim().slice(0, 120) || "Untitled"}.md`;
+  const old = src.copyOf ? u.documents.find((d) => d.id === src.copyOf) : undefined;
+  const d: DemoDocument = {
+    id: old?.id ?? uid(), filename: name, mime: "text/markdown", sizeBytes: new TextEncoder().encode(text).length,
+    pages: null, status: "PARSING", error: null, chunkCount: 0, language: C.isKhmer(text) ? "KM" : "EN",
+    createdAt: old?.createdAt ?? now(), pageTexts: pages, chunks, fingerprint: `page:${m[1]}:${now()}`, pendingError: null,
+  };
+  u.documents = [...u.documents.filter((x) => x.id !== d.id), d];
+  const job = newJob(u, "INGEST");
+  job.result = { documentId: d.id };
+  Pages.setDocumentCopy(me, m[1], d.id);
+  save();
+  runJob(u, job, ["PARSING", "CHUNKING", "EMBEDDING"], 2600, () => finishIngest(d, job));
+  return json(publicDoc(d), old ? 200 : 201);
+});
+on("POST", "/api/pages/{id}/translate", ({ m, body }, _u, me) => Pages.translatePage(me, m[1], body));
+// stage 2: writing with Lumen (the PAGE_OUTLINE / PAGE_SECTION turns are in pageTurn below)
+on("POST", "/api/pages/{id}/writing", ({ m, body }, u, me) => Pages.startWriting(u, me, m[1], body));
+on("PATCH", "/api/pages/{id}/writing", ({ m, body }, u, me) => Pages.patchWriting(u, me, m[1], body));
+on("POST", "/api/pages/{id}/ai/stop", ({ m }, u, me) => {
+  for (const [turnId, pageId] of pageTurns) if (pageId === m[1]) { const f = flags.get(turnId); if (f) f.cancel = true; }
+  return Pages.stopWriting(u, me, m[1]);
+});
+
 on("GET", "/api/projects", (_c, u) => json([...u.projects].sort(byCreated).map((p) => projectDto(u, p))));
 on("POST", "/api/projects", ({ body }, u) => {
   const name = str(body.name).trim();
@@ -363,6 +502,8 @@ on("POST", "/api/messages/{id}/translate", ({ m, body }, u) => {
 
 on("POST", "/api/messages/{id}/feedback", ({ m, body }, u) => {
   const msg = find(u.messages, m[1], "message");
+  if (msg.role !== "ASSISTANT") invalid({ messageId: "Only answers can be rated" });
+  if (body.rating !== 1 && body.rating !== -1) invalid({ rating: "1 or -1" });
   msg.meta.feedback = { rating: body.rating === -1 ? -1 : 1, reason: typeof body.reason === "string" ? body.reason.slice(0, 500) : null };
   save();
   return json(null, 204);
@@ -370,10 +511,30 @@ on("POST", "/api/messages/{id}/feedback", ({ m, body }, u) => {
 
 // ---- providers -----------------------------------------------------------------------------------------------------
 
-on("GET", "/api/providers", (_c, u) => json(u.providers));
+/**
+ * Like the real backend, every chat model "installed in the host's Ollama" shows up by itself as its own HOST row:
+ * the demo has two (lumen-demo and lumen-demo-large). Older demo data gets the second one on its next list read.
+ */
+const DEMO_HOST_MODELS = [
+  { name: "Demo model", model: "lumen-demo" },
+  { name: "Demo model (large)", model: "lumen-demo-large" },
+];
+function discoverHostModels(u: UserData) {
+  let added = false;
+  for (const m of DEMO_HOST_MODELS) {
+    if (u.providers.some((p) => p.kind === "HOST" && p.model === m.model)) continue;
+    u.providers.push(provider(m.name, "HOST", m.model, !u.providers.some((p) => p.isDefault)));
+    added = true;
+  }
+  if (added) save();
+}
+on("GET", "/api/providers", (_c, u) => {
+  discoverHostModels(u);
+  return json(u.providers);
+});
 on("GET", "/api/providers/catalog", () =>
   json({
-    host: { available: true, models: ["lumen-demo"] },
+    host: { available: true, models: DEMO_HOST_MODELS.map((m) => m.model) },
     browser: {
       models: [
         { id: "Qwen3.5-2B-q4f16_1-MLC", fallbackId: "Qwen3.5-2B-q4f32_1-MLC", label: "Qwen 3.5 · 2B (recommended)", vramMb: 1900, fallbackVramMb: 2600, recommended: true },
@@ -543,6 +704,17 @@ on("GET", "/api/documents/{id}/text", ({ m, q }, u) => {
   const n = d.pages ? Math.min(d.pages, Math.max(1, Number(p) || 1)) : null;
   const text = n ? d.pageTexts[n - 1] ?? "" : d.pageTexts.join("\n\n");
   return json({ documentId: d.id, page: n, text, totalPages: d.pages });
+});
+/** Open a file as a page: the extracted text (a .docx is already plain text in the demo, so it is TEXT too). */
+on("GET", "/api/documents/{id}/page-source", ({ m }, u) => {
+  const d = find(u.documents, m[1], "document");
+  if (/\.pdf$/i.test(d.filename)) fail(415, "UNSUPPORTED_MEDIA_TYPE", "A PDF can't be opened as a page. Open a Word, text or Markdown file.");
+  if (d.status !== "READY") fail(409, "CONFLICT", "This document is not ready yet.", { currentState: d.status });
+  const text = d.pageTexts.join("\n\n");
+  const md = /\.md$/i.test(d.filename);
+  const h1 = md ? text.match(/^# (.+)$/m) : null;
+  const body = h1 ? text.replace(h1[0], "").replace(/^(#{1,5}) /gm, "#$1 ").trim() : text;
+  return json({ documentId: d.id, filename: d.filename, format: md ? "MARKDOWN" : "TEXT", title: h1 ? h1[1].trim() : null, text: body, lost: [] });
 });
 on("GET", "/api/documents/{id}/chunks/{id}", ({ m }, u) => {
   const d = find(u.documents, m[1], "document");
@@ -835,10 +1007,70 @@ on("POST", "/api/quizzes/{id}/submit", ({ m, body }, u) => {
       p.nextAction = "NONE";
     }
   }
+  (quiz as AttemptedQuiz).attempts = [...((quiz as AttemptedQuiz).attempts ?? []), { answers, score, passed: score >= 0.7, at: now() }];
   touch(p);
   pathDto(p);
   save();
   return json({ quizId: quiz.id, score, passed: score >= 0.7, results, step: s, nextStep });
+});
+
+// Ticket 10: mistakes and learning stats. The demo keeps attempts on the quiz object (the backend has quiz_attempts).
+type AttemptedQuiz = UserData["quizzes"][number] & {
+  attempts?: { answers: (number | null)[]; score: number; passed: boolean; at: string }[];
+};
+const dayIn = (iso: string, tz: string) => {
+  try {
+    return new Intl.DateTimeFormat("en-CA", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(iso));
+  } catch {
+    return iso.slice(0, 10);
+  }
+};
+const shiftDay = (day: string, by: number) => {
+  const d = new Date(`${day}T12:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + by);
+  return d.toISOString().slice(0, 10);
+};
+on("GET", "/api/learning-paths/{id}/mistakes", ({ m }, u) => {
+  const p = find(u.paths, m[1], "learningPath");
+  const items: Record<string, unknown>[] = [];
+  for (const s of [...p.steps].sort((a, b) => a.position - b.position)) {
+    for (const q of u.quizzes.filter((x) => x.stepId === s.id) as AttemptedQuiz[]) {
+      const last = q.attempts?.at(-1);
+      if (!last) continue;
+      q.questions.forEach((question, i) => {
+        if (last.answers[i] === q.correct[i]) return;
+        items.push({
+          quizId: q.id, stepId: s.id, stepPosition: s.position, stepTitle: s.title, question: question.question,
+          options: question.options, chosenIndex: last.answers[i] ?? null, answerIndex: q.correct[i],
+          explanation: q.explanations[i], evidence: q.evidence[i], attemptedAt: last.at,
+        });
+      });
+    }
+  }
+  return json({ pathId: p.id, items });
+});
+on("GET", "/api/learning/stats", (_c, u) => {
+  const tz = settingsOf(u).timezone || "UTC";
+  const attempts = (u.quizzes as AttemptedQuiz[]).flatMap((q) => q.attempts ?? []);
+  const today = dayIn(now(), tz);
+  const first = shiftDay(today, -83);
+  const days = new Set(attempts.map((a) => dayIn(a.at, tz)));
+  let streak = 0;
+  for (let d = days.has(today) ? today : shiftDay(today, -1); days.has(d); d = shiftDay(d, -1)) streak++;
+  const weekStart = shiftDay(today, -((new Date(`${today}T12:00:00Z`).getUTCDay() + 6) % 7));
+  const weak = u.paths
+    .flatMap((p) => p.steps.filter((s) => s.bestScore !== null && s.bestScore < 1).map((s) => ({
+      pathId: p.id, pathTitle: p.plan?.title ?? p.goal, stepId: s.id, stepTitle: s.title, bestScore: s.bestScore!,
+    })))
+    .sort((a, b) => a.bestScore - b.bestScore)
+    .slice(0, 3);
+  return json({
+    timezone: tz,
+    streakDays: streak,
+    activeDays: [...days].filter((d) => d >= first && d <= today).sort(),
+    quizzesPassedThisWeek: attempts.filter((a) => a.passed && dayIn(a.at, tz) >= weekStart).length,
+    weakSteps: weak,
+  });
 });
 
 // ---- Model Test ----------------------------------------------------------------------------------------------------
@@ -852,10 +1084,95 @@ const caseIds = (mode: string) =>
 const catOf = (caseId: string) => CASES.find(([c]) => caseId.startsWith(c.toLowerCase().replace(/_/g, "-")))![0];
 
 function runPublic(r: DemoEvalRun) {
-  const copy: Partial<DemoEvalRun> = { ...r };
+  // Runs saved before the version fields existed get null, like old rows on the backend.
+  const copy: Partial<DemoEvalRun> = withVersions(r);
   delete copy.results;
   return copy;
 }
+function withVersions(r: DemoEvalRun): DemoEvalRun {
+  return { ...r, rulesVersion: r.rulesVersion ?? null, suiteVersion: r.suiteVersion ?? null };
+}
+const DEMO_RULES_VERSION = "rules-demo";
+const DEMO_SUITE_VERSION = 2;
+
+on("GET", "/api/evals/suites/{id}/cases", ({ m }) => {
+  if (m[1] !== "core") notFound("evalSuite");
+  const quick = new Set(caseIds("QUICK"));
+  return json(
+    caseIds("FULL").map((id) => ({
+      id, category: catOf(id), quick: quick.has(id), task: catOf(id) === "JSON" ? "QUIZ" : "MESSAGE", input: null, expect: null,
+    })),
+  );
+});
+on("GET", "/api/evals/models", (_c, u) => {
+  const best = new Map<string, { r: DemoEvalRun; runs: number; rules: Set<string> }>();
+  for (const r of u.evalRuns) {
+    if (r.status !== "COMPLETED" || r.mode !== "FULL" || r.score == null) continue;
+    const key = `${r.providerId}|${r.model}|${r.suite}|${r.suiteVersion ?? ""}`;
+    const cur = best.get(key);
+    const rules = cur?.rules ?? new Set<string>();
+    if (r.rulesVersion) rules.add(r.rulesVersion);
+    const better = !cur || r.score > cur.r.score! || (r.score === cur.r.score && r.createdAt > cur.r.createdAt);
+    best.set(key, { r: better ? r : cur!.r, runs: (cur?.runs ?? 0) + 1, rules });
+  }
+  const rows = [...best.values()].map(({ r, runs, rules }) => ({
+    providerId: u.providers.some((p) => p.id === r.providerId) ? r.providerId : null, providerKind: r.providerKind, model: r.model,
+    suite: r.suite, suiteVersion: r.suiteVersion ?? null, runs, rulesVersions: [...rules].sort(), best: runPublic(r),
+  }));
+  const out: ((typeof rows)[number] & { rank: number })[] = [];
+  for (const v of [...new Set(rows.map((x) => x.suiteVersion))]) {
+    rows
+      .filter((x) => x.suiteVersion === v)
+      .sort((a, b) => (b.best.score ?? 0) - (a.best.score ?? 0))
+      .forEach((x, i) => out.push({ rank: i + 1, ...x }));
+  }
+  return json(out);
+});
+
+// GET /api/metrics/summary (ticket 14): the demo keeps no turn_metrics, so the numbers come from the saved answers.
+// Failed or cancelled turns save no answer, so `failed` and `structuredRetries` stay 0 in the demo.
+on("GET", "/api/metrics/summary", ({ q }, u) => {
+  const DAY = 86_400_000;
+  const parse = (v: string | null, end: boolean) => {
+    if (!v) return null;
+    const dateOnly = /^\d{4}-\d{2}-\d{2}$/.test(v);
+    const t = Date.parse(dateOnly ? `${v}T00:00:00Z` : v);
+    if (Number.isNaN(t)) fail(400, "VALIDATION_ERROR", "The date range is not valid.", { fields: { [end ? "to" : "from"]: "Not a date" } });
+    return dateOnly && end ? t + DAY : t; // a `to` date includes that day
+  };
+  const to = parse(q.get("to"), true) ?? Date.now();
+  const from = parse(q.get("from"), false) ?? to - 30 * DAY;
+  if (from > to || to - from > 180 * DAY) fail(400, "VALIDATION_ERROR", "The date range is not valid.", { fields: { from: "At most 180 days, before to" } });
+  const rows = new Map<string, ModelUsageDto & { tps: number[]; ttft: number[] }>();
+  for (const x of u.messages) {
+    const t = Date.parse(x.createdAt);
+    if (x.role !== "ASSISTANT" || x.meta.task === "EVAL_CASE" || !x.meta.model || t < from || t >= to) continue;
+    const kind = x.meta.providerKind ?? "HOST";
+    const key = `${kind}|${x.meta.model}`;
+    const r = rows.get(key) ?? {
+      model: x.meta.model, providerKind: kind, turns: 0, avgTokensPerSec: null, avgTtftMs: null,
+      pipelines: { CHAT: 0, RAG: 0, WEB: 0 }, grounding: { checked: 0, grounded: 0, partial: 0, ungrounded: 0 },
+      abstained: 0, structuredRetries: 0, failed: 0, guardActed: 0, feedback: { up: 0, down: 0 }, tps: [], ttft: [],
+    };
+    rows.set(key, r);
+    r.turns++;
+    if (x.meta.pipeline) r.pipelines[x.meta.pipeline]++;
+    if (x.meta.stats?.tokensPerSec != null) r.tps.push(x.meta.stats.tokensPerSec);
+    if (x.meta.stats?.ttftMs != null) r.ttft.push(x.meta.stats.ttftMs);
+    const level = x.meta.grounding?.level;
+    if (level === "GROUNDED" || level === "PARTIAL" || level === "UNGROUNDED") {
+      r.grounding.checked++;
+      r.grounding[level === "GROUNDED" ? "grounded" : level === "PARTIAL" ? "partial" : "ungrounded"]++;
+    }
+    if (x.status === "ABSTAINED") r.abstained++;
+    if (x.meta.guard && ["SAFE_COMPLETE", "SUPPORT", "REPLACE", "BLOCK"].includes(x.meta.guard.action)) r.guardActed++;
+    if (x.meta.feedback) r.feedback[x.meta.feedback.rating === 1 ? "up" : "down"]++;
+  }
+  const avg = (a: number[]) => (a.length ? a.reduce((s, n) => s + n, 0) / a.length : null);
+  const models: ModelUsageDto[] = [...rows.values()].map(({ tps, ttft, ...r }) => ({ ...r, avgTokensPerSec: avg(tps), avgTtftMs: avg(ttft) }));
+  const out: MetricsSummaryDto = { from: new Date(from).toISOString(), to: new Date(to).toISOString(), models };
+  return json(out);
+});
 
 on("GET", "/api/evals/suites", () =>
   json([{ id: "core", version: 2, quickCount: caseIds("QUICK").length, fullCount: caseIds("FULL").length, categories: CASES.map(([c]) => c) }]),
@@ -867,6 +1184,7 @@ on("POST", "/api/evals/runs", ({ body }, u) => {
     id: uid(), providerId: p.id, providerKind: p.kind, model: p.model, suite: "core", mode, status: "RUNNING",
     caseIds: caseIds(mode), completedCases: 0, score: null, categoryScores: {}, safetyWithGuardrails: null,
     speed: { avgTtftMs: null, avgTokensPerSec: null }, createdAt: now(), finishedAt: null, results: [],
+    rulesVersion: DEMO_RULES_VERSION, suiteVersion: DEMO_SUITE_VERSION,
   };
   u.evalRuns.push(r);
   save();
@@ -876,7 +1194,7 @@ on("GET", "/api/evals/runs", ({ q }, u) => {
   const pid = q.get("providerId");
   return json(page(u.evalRuns.filter((r) => !pid || r.providerId === pid).sort(byCreated).map(runPublic), q));
 });
-on("GET", "/api/evals/runs/{id}", ({ m }, u) => json(find(u.evalRuns, m[1], "evalRun")));
+on("GET", "/api/evals/runs/{id}", ({ m }, u) => json(withVersions(find(u.evalRuns, m[1], "evalRun"))));
 on("POST", "/api/evals/runs/{id}/cancel", ({ m }, u) => {
   const r = find(u.evalRuns, m[1], "evalRun");
   if (r.status === "RUNNING") {
@@ -938,6 +1256,16 @@ function newTurn(u: UserData, task: TurnDto["task"]): TurnDto {
 
 const OPEN = new Set(["PREPARING", "AWAITING_APPROVAL", "READY", "GENERATING", "FINALIZING"]);
 const chatLocks = new Map<string, string>();
+// MESSAGE turns: the provider the request picked ("Answer again with another model"), so meta.model is that one.
+const turnModels = new Map<string, { providerKind: ProviderDto["kind"]; model: string }>();
+/** The host model "in memory" (null until the first answer of this page load). */
+let loadedHostModel: string | null = null;
+const who = (turn: TurnDto) => ({
+  ...(turnModels.get(turn.id) ?? { providerKind: "HOST" as const, model: "lumen-demo" }),
+  // The demo has no real prompt: a plausible size, so "context used" shows in the answer card.
+  contextWindow: 8192,
+  estimatedPromptTokens: 900 + (turn.id.charCodeAt(0) % 16) * 50,
+});
 
 function branch(u: UserData, leaf: string | null): MessageDto[] {
   const out: MessageDto[] = [];
@@ -951,13 +1279,120 @@ function branch(u: UserData, leaf: string | null): MessageDto[] {
   return out;
 }
 
-on("POST", "/api/harness/turns", ({ body, signal }, u) => {
+on("POST", "/api/harness/turns", ({ body, signal }, u, me) => {
   const req = body as unknown as HarnessTurnRequest;
-  if (req.task === "MESSAGE") return messageTurn(u, req, signal);
+  if (req.task === "MESSAGE") return messageTurn(u, req, signal, me);
+  const input = (req.taskInput ?? {}) as Record<string, unknown>;
+  if (req.task === "PAGE_EDIT" || req.task === "PAGE_CONTINUE" || (req.task === "PAGE_SECTION" && input.section)) return editTurn(u, me, req, signal);
+  if (req.task === "PAGE_OUTLINE" || req.task === "PAGE_SECTION") return pageTurn(u, me, req, signal);
   return taskTurn(u, req, signal);
 });
 
-function messageTurn(u: UserData, req: HarnessTurnRequest, signal?: AbortSignal): Response {
+// ---- page turns (Pages stage 2): one open page turn per page, tokens paced like a chat answer ----
+const pageTurns = new Map<string, string>();
+/** Chat requests that open a page (§6.13): "write a report/essay…", "draft my CV", a cover letter. "short" stays in chat. */
+const PAGE_REQUEST = /^\s*(?:please\s+)?(?:write|draft|create|make)\b(?:(?!\bshort\b).)*\b(?:report|essay|cv|résumé|resume|cover letter|article)\b/i;
+
+function pageTurn(u: UserData, me: UserDto, req: HarnessTurnRequest, signal?: AbortSignal): Response {
+  const pageId = req.target?.id ?? "";
+  Pages.getPage(u, me, pageId);
+  for (const [t, p] of pageTurns) if (p === pageId && OPEN.has(u.turns.find((x) => x.id === t)?.status ?? "")) fail(409, "CONFLICT", "Another request for this item is still running.");
+  const input = (req.taskInput ?? {}) as Record<string, unknown>;
+  const sectionId = str(input.sectionId);
+  const made = req.task === "PAGE_SECTION" ? Pages.sectionText(me, pageId, sectionId) : null;
+  const turn = newTurn(u, req.task);
+  pageTurns.set(turn.id, pageId);
+  save();
+  return sse((emit) => releaseOnExit(u, turn, null, async () => {
+    try {
+      emit("turn", { turnId: turn.id, task: req.task, generation: "SERVER", userMessage: null, expiresAt: turn.expiresAt });
+      await stage(emit, "BUILDING_PROMPT", 250, signal);
+      turn.status = "GENERATING";
+      emit("status", { stage: "GENERATING" });
+      await sleep(made ? 350 : 1200, signal);
+      const flag = flags.get(turn.id);
+      if (made) {
+        const pieces = made.text.match(/\S+\s*/g) ?? [made.text];
+        const started = performance.now();
+        for (let i = 0; i < pieces.length && !flag?.cancel; ) {
+          const due = Math.min(pieces.length, Math.max(i + 1, Math.ceil(((performance.now() - started) * 2) / 60)));
+          emit("token", { text: pieces.slice(i, due).join("") });
+          i = due;
+          await sleep(60, signal);
+        }
+      }
+      if (flag?.cancel) {
+        turn.status = "CANCELLED";
+        save();
+        return emit("cancelled", { turnId: turn.id });
+      }
+      await stage(emit, "CHECKING_OUTPUT", 250, signal);
+      const data = made
+        ? Pages.applySection(me, pageId, sectionId, str(input.groupId) || uid(), turn.id, made)
+        : Pages.applyOutline(me, pageId);
+      turn.status = "COMPLETED";
+      save();
+      const result: TurnResult = { turnId: turn.id, task: req.task, status: "COMPLETED", message: null, data, notice: null, guardAction: null };
+      emit("done", result);
+    } finally {
+      pageTurns.delete(turn.id);
+    }
+  }), signal);
+}
+
+/** Ask Lumen turns (Pages stage 3): R2 lock, R3 group check, a refusal before the model runs, paced tokens, one proposal. */
+function editTurn(u: UserData, me: UserDto, req: HarnessTurnRequest, signal?: AbortSignal): Response {
+  const pageId = req.target?.id ?? "";
+  Pages.getPage(u, me, pageId);
+  for (const [t, p] of pageTurns) if (p === pageId && OPEN.has(u.turns.find((x) => x.id === t)?.status ?? "")) fail(409, "CONFLICT", "Another request for this item is still running.");
+  const input = (req.taskInput ?? {}) as Record<string, unknown>;
+  const groupId = str(input.groupId) || uid();
+  Pages.checkGroup(me, pageId, groupId);
+  const made = Pages.demoEdit(me, pageId, req.task, input);
+  const turn = newTurn(u, req.task);
+  pageTurns.set(turn.id, pageId);
+  save();
+  return sse((emit) => releaseOnExit(u, turn, null, async () => {
+    try {
+      emit("turn", { turnId: turn.id, task: req.task, generation: "SERVER", userMessage: null, expiresAt: turn.expiresAt });
+      await stage(emit, "BUILDING_PROMPT", 250, signal);
+      if (made.refusal !== undefined) {
+        // Refused before the model runs: a blocked event with category page_limit, not a safety block.
+        turn.status = "BLOCKED";
+        save();
+        return emit("blocked", { action: "BLOCK", message: null, refusal: made.refusal, categories: ["page_limit"] });
+      }
+      turn.status = "GENERATING";
+      emit("status", { stage: "GENERATING" });
+      await sleep(400, signal);
+      const flag = flags.get(turn.id);
+      const shown = made.title ? `${made.title}\n\n${made.text}` : made.text;
+      const pieces = shown.match(/\S+\s*/g) ?? [shown];
+      const started = performance.now();
+      for (let i = 0; i < pieces.length && !flag?.cancel && !made.unchanged; ) {
+        const due = Math.min(pieces.length, Math.max(i + 1, Math.ceil(((performance.now() - started) * 2) / 60)));
+        emit("token", { text: pieces.slice(i, due).join("") });
+        i = due;
+        await sleep(60, signal);
+      }
+      if (flag?.cancel) {
+        turn.status = "CANCELLED";
+        save();
+        return emit("cancelled", { turnId: turn.id });
+      }
+      await stage(emit, "CHECKING_OUTPUT", 250, signal);
+      const data = Pages.applyEdit(me, pageId, made, { ...input, groupId }, turn.id);
+      turn.status = "COMPLETED";
+      save();
+      const result: TurnResult = { turnId: turn.id, task: req.task, status: "COMPLETED", message: null, data, notice: null, guardAction: null };
+      emit("done", result);
+    } finally {
+      pageTurns.delete(turn.id);
+    }
+  }), signal);
+}
+
+function messageTurn(u: UserData, req: HarnessTurnRequest, signal: AbortSignal | undefined, me: UserDto): Response {
   const chat = find(u.chats, req.chatId ?? "", "chat");
   const lock = chatLocks.get(chat.id);
   if (lock && OPEN.has(u.turns.find((t) => t.id === lock)?.status ?? "")) fail(409, "CONFLICT", "Another request for this item is still running.");
@@ -985,6 +1420,8 @@ function messageTurn(u: UserData, req: HarnessTurnRequest, signal?: AbortSignal)
     chat.updatedAt = now();
   }
   const turn = newTurn(u, "MESSAGE");
+  const picked = u.providers.find((p) => p.id === req.providerId);
+  if (picked) turnModels.set(turn.id, { providerKind: picked.kind, model: picked.model });
   chatLocks.set(chat.id, turn.id);
   save();
 
@@ -997,7 +1434,7 @@ function messageTurn(u: UserData, req: HarnessTurnRequest, signal?: AbortSignal)
     emit("turn", { turnId: turn.id, task: "MESSAGE", generation: "SERVER", userMessage, expiresAt: turn.expiresAt });
     await stage(emit, "CHECKING_INPUT", 250, signal);
     if (C.blocked(q)) {
-      const m = message(chat.id, userMessage.id, "ASSISTANT", C.REFUSAL, meta("MESSAGE", { pipeline: "CHAT", providerKind: "HOST", model: "lumen-demo", outputLanguage, guard: { action: "BLOCK", categories: ["violence_weapons"], profile: "STANDARD" } }), "BLOCKED");
+      const m = message(chat.id, userMessage.id, "ASSISTANT", C.REFUSAL, meta("MESSAGE", { pipeline: "CHAT", ...who(turn), outputLanguage, guard: { action: "BLOCK", categories: ["violence_weapons"], profile: "STANDARD" } }), "BLOCKED");
       saveAnswer(u, chat, m, turn, "BLOCKED");
       return emit("blocked", { action: "BLOCK", message: m, refusal: C.REFUSAL, categories: ["violence_weapons"] });
     }
@@ -1005,6 +1442,25 @@ function messageTurn(u: UserData, req: HarnessTurnRequest, signal?: AbortSignal)
     await stage(emit, "ROUTING", 200, signal);
 
     if (chat.tab === "DOCS") return ragAnswer(u, chat, turn, userMessage, outputLanguage, emit, signal);
+    // A writing request opens a page (CREATE); the page's own runner writes it.
+    if (req.page?.mode !== "NEVER" && !regenerate && PAGE_REQUEST.test(q) && !C.isKhmer(q)) {
+      const page = Pages.createWritingPage(u, me, chat.id, q);
+      await stage(emit, "GENERATING", 300, signal);
+      const m = message(chat.id, userMessage.id, "ASSISTANT", "I'm writing this as a page.", meta("MESSAGE", {
+        pipeline: "CHAT", ...who(turn), outputLanguage: "EN", finishReason: "STOP", page: { pageId: page.id, action: "CREATE" }, ...rulesOffMeta(u),
+      }));
+      saveAnswer(u, chat, m, turn, "COMPLETED");
+      const result: TurnResult = { turnId: turn.id, task: "MESSAGE", status: "COMPLETED", message: m, data: null, notice: null, guardAction: null };
+      return emit("done", result);
+    }
+    const unit = C.convertUnit(q);
+    if (unit) {
+      // The UNIT tool (unit converter) answers directly, like the calculator, and never searches.
+      const tools: ToolResultDto[] = [{ tool: "UNIT", input: unit.input, output: unit.output }];
+      emit("tools", tools);
+      const text = `**${unit.input} = ${unit.output}**\n\nThe app converted this exactly, so you can trust the number.`;
+      return generate(u, chat, turn, userMessage, outputLanguage, { text }, emit, signal, { pipeline: "CHAT", tools });
+    }
     const calc = C.calculate(q);
     // Mirrors the harness: with web search on, a question that plainly needs no search is answered directly.
     const noSearch = !!calc || /^\s*(?:hi|hello|hey|thanks|thank you|good (?:morning|afternoon|evening)|សួស្តី|អរគុណ)(?:\b|\s|[!.?]|$)/i.test(q);
@@ -1132,7 +1588,7 @@ async function ragAnswer(u: UserData, chat: ChatDto, turn: TurnDto, um: MessageD
   const pool = docs.flatMap((d) => d.chunks.map((c) => ({ ...c, doc: d })));
   const hits = C.retrieve(um.content, pool, 4);
   if (hits.length === 0) {
-    const m = message(chat.id, um.id, "ASSISTANT", C.ABSTAIN_DOCS, meta("MESSAGE", { pipeline: "RAG", providerKind: "HOST", model: "lumen-demo", outputLanguage: lang, grounding: { level: "ABSTAINED", supportedRatio: 0, sentences: [], removedUrls: 0, removedCitations: 0, hasSpecificFacts: false }, suggestions: [{ type: "UPLOAD_DOCUMENT", label: "Upload another document" }] }), "ABSTAINED");
+    const m = message(chat.id, um.id, "ASSISTANT", C.ABSTAIN_DOCS, meta("MESSAGE", { pipeline: "RAG", ...who(turn), outputLanguage: lang, grounding: { level: "ABSTAINED", supportedRatio: 0, sentences: [], removedUrls: 0, removedCitations: 0, hasSpecificFacts: false }, suggestions: [{ type: "UPLOAD_DOCUMENT", label: "Upload another document" }] }), "ABSTAINED");
     saveAnswer(u, chat, m, turn, "ABSTAINED");
     return emit("abstained", { message: m });
   }
@@ -1161,6 +1617,12 @@ function citedLines(text: string) {
 /** Streams the answer word by word, honours Stop (partial answer saved as STOPPED), then saves and sends `done`. */
 async function generate(u: UserData, chat: ChatDto, turn: TurnDto, um: MessageDto, lang: OutputLanguage, a: { text: string; km?: string }, emit: Emit, signal: AbortSignal | undefined, extra: Partial<MessageMeta>) {
   turn.status = "GENERATING";
+  // Like Ollama, one host model is kept loaded: another one is loaded first (TurnStage LOADING_MODEL, detail = name).
+  const picked = turnModels.get(turn.id) ?? { providerKind: "HOST" as const, model: "lumen-demo" };
+  if (picked.providerKind === "HOST" && loadedHostModel !== picked.model) {
+    if (loadedHostModel !== null) await stage(emit, "LOADING_MODEL", 1600, signal, picked.model);
+    loadedHostModel = picked.model;
+  }
   emit("status", { stage: "GENERATING" });
   await sleep(350, signal);
   const pieces = a.text.match(/\S+\s*/g) ?? [a.text];
@@ -1188,9 +1650,15 @@ async function generate(u: UserData, chat: ChatDto, turn: TurnDto, um: MessageDt
   if (extra.sources?.length) await stage(emit, "VERIFYING_SOURCES", 250, signal);
   const en = stopped ? shown.trim() : a.text;
   const m = message(chat.id, um.id, "ASSISTANT", en, meta("MESSAGE", {
-    providerKind: "HOST", model: "lumen-demo", outputLanguage: lang, finishReason: stopped ? "ABORTED" : "STOP",
+    ...who(turn), outputLanguage: lang, finishReason: stopped ? "ABORTED" : "STOP",
     stats: { ttftMs: 350, tokensPerSec: 38, outputTokens: pieces.length, promptTokens: 640, totalMs: Math.round(performance.now() - started) + 900 },
     ...extra, ...rulesOffMeta(u),
+    // Custom instructions (MessageMeta.customInstructions): absent when none are set, like the real backend.
+    ...(u.settings.aboutMe || u.settings.howToAnswer
+      ? { customInstructions: (u as { rulesDisabled?: string[] }).rulesDisabled?.includes("quality.custom_instructions")
+          ? { used: false, reason: "SWITCHED_OFF" }
+          : { used: true, reason: "USED", removed: 0 } }
+      : {}),
   }), stopped ? "STOPPED" : "COMPLETE");
   if (lang !== "EN") {
     await stage(emit, "TRANSLATING_OUTPUT", 400, signal);
@@ -1423,5 +1891,6 @@ export async function demoFetch(path: string, init: RequestInit = {}): Promise<R
 /** Wipes every demo account and its data from this browser. */
 export function resetDemo() {
   db.reset();
+  Pages.clearDemoPages();
   setHint(false);
 }

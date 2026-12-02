@@ -9,6 +9,7 @@ from app import features as feature_flags
 from app.auth import require_internal_token
 from app.config import get_settings
 from app.errors import ServiceError
+from app.models import host_models
 from app.rules.loader import RulesInvalid, load_rules
 
 router = APIRouter(dependencies=[Depends(require_internal_token)])
@@ -34,7 +35,7 @@ async def capabilities() -> dict:
         "profile": s.ai_profile,
         "features": dict(f.flags),
         "featureReasons": dict(f.causes),  # each false flag → notInstalled | notRunning (shared rules, Amendment 1)
-        "hostChatModels": [s.ollama_chat_model] if f.flags["hostChat"] else [],
+        "hostChatModels": await host_models.chat_models(),  # every installed chat model, the default first
         "defaultChatModel": s.ollama_chat_model,
         "embedModel": s.ollama_embed_model,
         "embedDim": s.embed_dim,

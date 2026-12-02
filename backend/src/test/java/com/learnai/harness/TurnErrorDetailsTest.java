@@ -56,7 +56,8 @@ class TurnErrorDetailsTest {
     private final AppProperties props = props();
     private final TurnRunner runner = new TurnRunner(turns, mock(ChatRepository.class), mock(MessageRepository.class),
             store, mock(TurnFinalizer.class), mock(TurnOutcomeService.class), new TurnRegistry(), ctx,
-            mock(HistoryBuilder.class), providers, ai, mock(MessageMapper.class), JSON, props, handlers);
+            mock(HistoryBuilder.class), providers, ai, mock(MessageMapper.class), JSON, props, handlers,
+            mock(PageLink.class), mock(com.learnai.service.PageService.class));
     private final HarnessTurn turn = HarnessTurn.builder().id(UUID.randomUUID()).userId(USER)
             .providerId(UUID.randomUUID()).task(Task.TITLE).generation(GenerationSide.SERVER)
             .status(TurnStatus.PREPARING).expiresAt(Instant.now().plusSeconds(600)).build();

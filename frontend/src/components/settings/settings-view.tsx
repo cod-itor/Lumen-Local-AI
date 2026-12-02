@@ -14,6 +14,8 @@ import { AppearanceSettings } from "./appearance";
 import { CopyCommand } from "./copy-command";
 import { SettingsIcon } from "./icons";
 import { AccountCard, AnswerLanguage, YourModels } from "./live-settings";
+import { YourData } from "./your-data";
+import { CustomInstructions } from "./custom-instructions";
 import { AskBeforeSearch } from "./ask-before-search";
 import { RulesSettingsEntry } from "@/components/rules/rules-settings-entry";
 import { ModelsManager } from "./models-manager";
@@ -26,6 +28,7 @@ export const SETTINGS_NAV = [
   { id: "account", key: "account" },
   { id: "models", key: "models" },
   { id: "language", key: "language" },
+  { id: "personalize", key: "personalize" },
   { id: "appearance", key: "appearance" },
   { id: "privacy", key: "privacy" },
   { id: "about", key: "about" },
@@ -51,6 +54,7 @@ export function SettingsSectionBody({ section }: { section: SettingsSection }) {
       return (
         <Section id="account" title={s.account.title}>
           <AccountCard />
+          <YourData />
         </Section>
       );
     case "models":
@@ -72,6 +76,12 @@ export function SettingsSectionBody({ section }: { section: SettingsSection }) {
             <LanguageSwitcher />
           </div>
           <AnswerLanguage />
+        </Section>
+      );
+    case "personalize":
+      return (
+        <Section id="personalize" title={s.personalize.title} description={s.personalize.description}>
+          <CustomInstructions />
         </Section>
       );
     case "appearance":

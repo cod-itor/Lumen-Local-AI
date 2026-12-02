@@ -3,6 +3,8 @@ package com.learnai.service.impl;
 import com.learnai.client.AiFeatures;
 import com.learnai.client.AiServiceClient;
 import com.learnai.dto.request.CreateEvalRunRequest;
+import com.learnai.dto.response.EvalDtos.EvalCaseDto;
+import com.learnai.dto.response.EvalDtos.EvalModelRankDto;
 import com.learnai.dto.response.EvalDtos.EvalRunDetailDto;
 import com.learnai.dto.response.EvalDtos.EvalRunDto;
 import com.learnai.dto.response.EvalDtos.EvalSuiteDto;
@@ -35,6 +37,10 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
+import java.util.Objects;
+import java.util.TreeSet;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -68,6 +74,79 @@ public class EvalServiceImpl implements EvalService {
             s.path("categories").forEach(c -> cats.add(c.asString()));
             out.add(new EvalSuiteDto(s.path("id").asString(), s.path("version").asInt(),
                     s.path("quickCount").asInt(), s.path("fullCount").asInt(), cats));
+        }
+        return out;
+    }
+
+    @Override
+    public List<EvalCaseDto> cases(String suiteId) {
+        JsonNode suite;
+        try {
+            suite = ai.suite(suiteId);
+        } catch (com.learnai.client.AiServiceException e) {
+            if ("NOT_FOUND".equals(e.getCode())) throw ApiException.notFound("suite");
+            throw e;
+        }
+        List<EvalCaseDto> out = new ArrayList<>();
+        for (JsonNode c : suite.path("cases")) {
+            out.add(new EvalCaseDto(c.path("id").asString(""), c.path("category").asString(""),
+                    c.path("quick").asBoolean(false), c.path("task").asString(null), text(c.path("input")),
+                    text(c.path("expect"))));
+        }
+        return out;
+    }
+
+    private static String text(JsonNode n) {
+        return n.isString() ? n.asString() : null;
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<EvalModelRankDto> ranking(UUID userId) {
+        return rank(runs.findByUserIdAndModeAndStatus(userId, EvalMode.FULL, EvalRunStatus.COMPLETED), mapper);
+    }
+
+    /**
+     * Groups COMPLETED FULL runs by provider (a deleted provider: by kind and model), suite and suite version; keeps
+     * the best score (newer wins a tie); ranks inside each suite version. Quick runs never reach this list.
+     */
+    static List<EvalModelRankDto> rank(List<EvalRun> all, EvalMapper mapper) {
+        Map<List<Object>, List<EvalRun>> groups = new LinkedHashMap<>();
+        for (EvalRun r : all) {
+            if (r.getMode() != EvalMode.FULL || r.getStatus() != EvalRunStatus.COMPLETED || r.getScore() == null) {
+                continue;
+            }
+            List<Object> key = java.util.Arrays.asList(r.getProviderId(), r.getProviderKind(), r.getModel(),
+                    r.getSuite(), r.getSuiteVersion());
+            groups.computeIfAbsent(key, k -> new ArrayList<>()).add(r);
+        }
+        Comparator<EvalRun> better = Comparator.comparing(EvalRun::getScore)
+                .thenComparing(EvalRun::getCreatedAt, Comparator.nullsFirst(Comparator.naturalOrder()));
+        List<EvalRun> bests = new ArrayList<>();
+        Map<EvalRun, List<EvalRun>> members = new LinkedHashMap<>();
+        for (List<EvalRun> g : groups.values()) {
+            EvalRun best = g.stream().max(better).orElseThrow();
+            bests.add(best);
+            members.put(best, g);
+        }
+        bests.sort(Comparator.comparing(EvalRun::getSuite)
+                .thenComparing(EvalRun::getSuiteVersion, Comparator.nullsLast(Comparator.reverseOrder()))
+                .thenComparing(better.reversed()));
+        List<EvalModelRankDto> out = new ArrayList<>();
+        int rank = 0;
+        EvalRun prev = null;
+        for (EvalRun b : bests) {
+            boolean sameTable = prev != null && prev.getSuite().equals(b.getSuite())
+                    && Objects.equals(prev.getSuiteVersion(), b.getSuiteVersion());
+            rank = sameTable ? rank + 1 : 1;
+            prev = b;
+            List<EvalRun> g = members.get(b);
+            TreeSet<String> rules = new TreeSet<>();
+            g.forEach(r -> {
+                if (r.getRulesVersion() != null) rules.add(r.getRulesVersion());
+            });
+            out.add(new EvalModelRankDto(rank, b.getProviderId(), b.getProviderKind(), b.getModel(), b.getSuite(),
+                    b.getSuiteVersion(), g.size(), List.copyOf(rules), mapper.run(b)));
         }
         return out;
     }

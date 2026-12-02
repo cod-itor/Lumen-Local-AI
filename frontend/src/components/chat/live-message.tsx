@@ -3,7 +3,7 @@
 import { motion } from "motion/react";
 import { useState } from "react";
 import Link from "next/link";
-import { ChevronLeft, ChevronRight } from "lucide-react";
+import { ChevronDown, ChevronLeft, ChevronRight } from "lucide-react";
 import { Icon } from "@/components/icon";
 import { RulesOffMark } from "@/components/rules/rules-off-mark";
 import { useMessages, useTranslate } from "@/i18n/provider";
@@ -14,6 +14,25 @@ import { citedSources, stripCitations } from "@/lib/citations";
 import { citedFiles, DocCitations, markerLabels } from "./doc-citations";
 import { SourcesHint } from "./answer-sources";
 import { Markdown, type Unsupported } from "./markdown";
+import type { FollowUp } from "@/lib/followups";
+import { AnswerTrace } from "./answer-trace";
+import { OPEN_AS_PAGE, OpenAsPage } from "./page-card";
+import { FeedbackButtons, TranslateButton, translateAnswer, translateTarget, type TranslateError } from "./answer-feedback";
+import { featureState, useOptionalStatus } from "@/lib/status";
+import { joinedText } from "@/lib/continuation";
+import { ReadAloudButton } from "./read-aloud";
+import { sourceHref } from "@/lib/source-url";
+import { answerStyle } from "@/lib/reading-comfort";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { format } from "@/i18n/messages";
+import type { ProviderDto } from "@/types/api";
 
 const btn =
   "flex size-[30px] items-center justify-center rounded-[15px] text-icon transition-colors hover:bg-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-40";
@@ -32,7 +51,19 @@ export function LiveAssistantMessage({
   onShowSources,
   sourcesId,
   markCited = null,
+  followUps,
+  models,
+  askedIn,
+  continued,
 }: {
+  /** Earlier parts of this answer when it continues a cut-off one ("Continue"): drawn above it, one action row. */
+  continued?: MessageDto[];
+  /** Answer again with another model: the person's models that can answer now (shown when more than one). */
+  models?: { list: ProviderDto[]; onPick: (provider: ProviderDto) => void };
+  /** The question's language, for "How this answer was made". */
+  askedIn?: string | null;
+  /** One-tap follow-ups (newest answer only): the chips and what a tap sends. Hidden while busy. */
+  followUps?: { items: FollowUp[]; onSend: (phrase: string) => void };
   /** General chat: the web sources live in the side card; under the answer only a small hint that opens it. */
   onShowSources?: () => void;
   /** id of the sources card (aria-controls of the hint). */
@@ -81,6 +112,25 @@ export function LiveAssistantMessage({
   } : undefined;
   const level = meta.grounding?.level;
   const [showOriginal, setShowOriginal] = useState(false);
+  // "Translate this answer": its own state (Show original keeps working on originalContent).
+  const statusCtx = useOptionalStatus();
+  const trTarget = translateTarget(message, featureState(statusCtx, "translation") === "ready");
+  const [translation, setTranslation] = useState<string | null>(null);
+  const [trOn, setTrOn] = useState(false);
+  const [trLoading, setTrLoading] = useState(false);
+  const [trError, setTrError] = useState<TranslateError | null>(null);
+  const toggleTranslation = async () => {
+    setTrError(null);
+    if (trOn) return setTrOn(false);
+    if (translation != null) return setTrOn(true);
+    if (!trTarget) return;
+    setTrLoading(true);
+    const r = await translateAnswer(message.id, trTarget);
+    setTrLoading(false);
+    if ("error" in r) return setTrError(r.error);
+    setTranslation(r.text);
+    setTrOn(true);
+  };
   // Offsets point into originalContent when the answer was translated (FRONTEND.md §6.2).
   const base = message.originalContent ?? message.content;
   const shown = showOriginal && message.originalContent ? message.originalContent : message.content;
@@ -113,17 +163,33 @@ export function LiveAssistantMessage({
     <motion.div variants={riseItem} initial={appear ? "hidden" : false} animate="show" className="flex w-full flex-col items-start gap-[12px]">
       {status === "ABSTAINED" && <Badge icon="globe">{live.abstained}</Badge>}
       <div
+        // Reading comfort (Settings → Appearance): text size and line width, per browser.
+        style={answerStyle}
         className={cn(
           "w-full",
           (status === "BLOCKED" || support) && "rounded-[18px] border border-border bg-surface-muted/60 px-4 py-3",
         )}
       >
+        {continued?.map((part) => (
+          <div key={part.id} lang={part.meta.outputLanguage === "KM" ? "km" : undefined}>
+            <Markdown text={plain ? stripCitations(part.content) : part.content} />
+            <div role="separator" aria-label={live.continued} className="my-3 flex items-center gap-2 text-[11.5px] text-subtle">
+              <span className="h-px flex-1 bg-border" />
+              <span aria-hidden>{live.continued}</span>
+              <span className="h-px flex-1 bg-border" />
+            </div>
+          </div>
+        ))}
         {km ? (
           <div className="grid gap-5 sm:grid-cols-2">
             <Markdown text={display} onCite={cite} citeLabels={citeLabels} unsupported={spans} />
             <div lang="km" className="border-border max-sm:border-t max-sm:pt-4 sm:border-l sm:pl-5">
               <Markdown text={km} onCite={cite} citeLabels={citeLabels} />
             </div>
+          </div>
+        ) : trOn && translation != null && trTarget ? (
+          <div lang={trTarget === "KM" ? "km" : "en"}>
+            <Markdown text={plain ? stripCitations(translation) : translation} onCite={cite} citeLabels={citeLabels} />
           </div>
         ) : (
           <div lang={shown === message.content && meta.outputLanguage === "KM" ? "km" : undefined}>
@@ -132,7 +198,22 @@ export function LiveAssistantMessage({
         )}
       </div>
 
-      {message.originalContent && (
+      {trOn && translation != null && (
+        <p className="-mt-1 text-[12px] text-foreground/70">{live.translatedNote}</p>
+      )}
+      {trError && (
+        <p role="alert" className="-mt-1 text-[12px] text-destructive">
+          {trError === "unavailable"
+            ? m.app.chat.actions.translateUnavailable
+            : trError === "busy"
+              ? m.app.chat.actions.translateBusy
+              : m.app.chat.actions.translateFailed}
+        </p>
+      )}
+      {meta.translatedFrom && !trOn && (
+        <p className="-mt-1 text-[12px] text-foreground/70">{live.translatedByApp}</p>
+      )}
+      {message.originalContent && !trOn && (
         <div className="-mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
           {/* The shown text is a machine translation (e.g. NLLB once wrote "Mr Trump" built Angkor Wat). */}
           {!showOriginal && <p className="text-[12px] text-foreground/70">{live.translatedNote}</p>}
@@ -151,7 +232,7 @@ export function LiveAssistantMessage({
           <span className="text-[11.5px] font-semibold tracking-[0.2px] text-subtle">{live.calculated}</span>
           {meta.tools.map((tool, i) => (
             <span key={i} className="font-mono text-[12.5px] leading-[18px] text-foreground-secondary">
-              {tool.tool === "CALCULATOR" ? `${tool.input} = ${tool.output}` : `${tool.input}: ${tool.output}`}
+              {tool.tool === "CALCULATOR" || tool.tool === "UNIT" ? `${tool.input} = ${tool.output}` : `${tool.input}: ${tool.output}`}
             </span>
           ))}
         </div>
@@ -165,23 +246,41 @@ export function LiveAssistantMessage({
 
       {webSources.length > 0 && !hint && (
         <div className="flex flex-wrap gap-2">
-          {webSources.map((src) => (
-            <a
-              key={src.n}
-              href={src.url}
-              target="_blank"
-              rel="noopener noreferrer"
-              title={src.snippet}
-              className="flex max-w-full items-center gap-[6px] rounded-full border-[1.5px] border-border px-3 py-[6px] text-foreground transition-colors hover:bg-accent"
-            >
-              <span className="text-[11px] font-semibold text-muted-foreground">{src.n}</span>
-              <Icon name="globe" size={13} />
-              <span className="max-w-[220px] truncate text-[12px] font-medium whitespace-nowrap">
-                {src.siteName || src.title}
-                {src.publishedAt && ` · ${src.publishedAt.slice(0, 10)}`}
+          {webSources.map((src) => {
+            const href = sourceHref(src.url);
+            const inner = (
+              <>
+                <span className="text-[11px] font-semibold text-muted-foreground">{src.n}</span>
+                <Icon name="globe" size={13} />
+                <span className="max-w-[220px] truncate text-[12px] font-medium whitespace-nowrap">
+                  {src.siteName || src.title}
+                  {src.publishedAt && ` · ${src.publishedAt.slice(0, 10)}`}
+                </span>
+              </>
+            );
+            // An engine redirect (older answers) is plain text, never a link (lib/source-url).
+            return href ? (
+              <a
+                key={src.n}
+                href={href}
+                target="_blank"
+                rel="noopener noreferrer"
+                title={src.snippet}
+                className="flex max-w-full items-center gap-[6px] rounded-full border-[1.5px] border-border px-3 py-[6px] text-foreground transition-colors hover:bg-accent"
+              >
+                {inner}
+              </a>
+            ) : (
+              <span
+                key={src.n}
+                title={m.app.chat.sources.linkNotSaved}
+                className="flex max-w-full items-center gap-[6px] rounded-full border-[1.5px] border-dashed border-border px-3 py-[6px] text-muted-foreground"
+              >
+                {inner}
+                <span className="sr-only">({m.app.chat.sources.linkNotSaved})</span>
               </span>
-            </a>
-          ))}
+            );
+          })}
         </div>
       )}
 
@@ -225,7 +324,7 @@ export function LiveAssistantMessage({
       <div className="flex items-center gap-[2px]">
         {version.count > 1 && (
           <div className="mr-1 flex items-center text-[12px] text-muted-foreground tabular-nums">
-            <button type="button" className={btn} disabled={busy || version.index === 0} onClick={() => onVersion(-1)} aria-label="Previous version">
+            <button type="button" className={btn} disabled={busy || version.index === 0} onClick={() => onVersion(-1)} aria-label={m.app.chat.actions.previousVersion}>
               <ChevronLeft size={15} />
             </button>
             <span>
@@ -236,15 +335,38 @@ export function LiveAssistantMessage({
               className={btn}
               disabled={busy || version.index === version.count - 1}
               onClick={() => onVersion(1)}
-              aria-label="Next version"
+              aria-label={m.app.chat.actions.nextVersion}
             >
               <ChevronRight size={15} />
             </button>
+            {meta.model && <span className="ml-1 max-w-[160px] truncate">{meta.model}</span>}
           </div>
         )}
-        <button type="button" onClick={() => copy(display)} aria-label={copied ? m.common.copied : m.common.copy} className={btn}>
+        <button type="button" onClick={() => copy(continued?.length ? joinedText([...continued.map((x) => (plain ? stripCitations(x.content) : x.content)), display]) : display)} aria-label={copied ? m.common.copied : m.common.copy} className={btn}>
           <Icon name={copied ? "chat-check" : "chat-copy"} size={copied ? 12 : 15} />
         </button>
+        {!support && status !== "BLOCKED" && <FeedbackButtons message={message} />}
+        {OPEN_AS_PAGE && status === "COMPLETE" && !support && <OpenAsPage message={message} className={btn} />}
+        {!support && status !== "BLOCKED" && trTarget && (
+          <TranslateButton target={trTarget} active={trOn} loading={trLoading} onClick={() => void toggleTranslation()} />
+        )}
+        {!support && status !== "BLOCKED" && (
+          <ReadAloudButton
+            id={message.id}
+            className={btn}
+            // What is on screen: the translation when it is shown, else the answer (both parts of a continued one).
+            text={
+              trOn && translation != null
+                ? translation
+                : joinedText([...(continued ?? []).map((x) => x.content), display])
+            }
+            lang={
+              trOn && translation != null
+                ? trTarget === "KM" ? "km" : "en"
+                : meta.outputLanguage === "KM" && shown === message.content ? "km" : "en"
+            }
+          />
+        )}
         {!support && status !== "BLOCKED" && (
           <motion.button
             type="button"
@@ -257,6 +379,37 @@ export function LiveAssistantMessage({
             <Icon name="chat-refresh" size={15} />
           </motion.button>
         )}
+        {!support && status !== "BLOCKED" && models && models.list.length > 1 && (
+          <DropdownMenu>
+            <DropdownMenuTrigger
+              aria-label={m.app.chat.actions.answerWith}
+              title={m.app.chat.actions.answerWith}
+              disabled={busy}
+              className="-ml-[4px] flex h-[30px] w-[18px] items-center justify-center rounded-[9px] text-icon transition-colors hover:bg-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-40"
+            >
+              <ChevronDown size={13} aria-hidden />
+            </DropdownMenuTrigger>
+            <DropdownMenuContent side="top" align="start" className="min-w-56">
+              <DropdownMenuGroup>
+                <DropdownMenuLabel>{m.app.chat.actions.modelsMenu}</DropdownMenuLabel>
+                {models.list.map((p) => (
+                  <DropdownMenuItem
+                    key={p.id}
+                    aria-label={format(m.app.chat.actions.answerWithModel, { model: p.name })}
+                    onClick={() => models.onPick(p)}
+                  >
+                    <span className="flex min-w-0 flex-1 flex-col">
+                      <span className="truncate">{p.name}</span>
+                      <span className="truncate text-[11.5px] text-muted-foreground">{p.model}</span>
+                    </span>
+                    {p.model === meta.model && <Icon name="chat-check" size={11} />}
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuGroup>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        )}
+        <AnswerTrace message={message} showSpeed={showSpeed} askedIn={askedIn} />
         <RulesOffMark meta={meta} />
         {showSpeed && stats?.tokensPerSec != null && meta.model && (
           <span className="ml-2 text-[11.5px] text-placeholder tabular-nums">
@@ -264,6 +417,27 @@ export function LiveAssistantMessage({
           </span>
         )}
       </div>
+      {followUps && followUps.items.length > 0 && !busy && (
+        <motion.div
+          role="group"
+          aria-label={m.app.chat.actions.followUps.label}
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          transition={{ duration: 0.2 }}
+          className="-mt-1 flex flex-wrap gap-1.5"
+        >
+          {followUps.items.map((f) => (
+            <button
+              key={f.key}
+              type="button"
+              onClick={() => followUps.onSend(f.phrase)}
+              className="rounded-full border border-border px-3 py-[5px] text-[12.5px] font-medium text-foreground-secondary transition-colors hover:bg-accent hover:text-foreground focus-visible:shadow-[0_0_0_3px_var(--brand-blue-soft)] focus-visible:outline-none"
+            >
+              {m.app.chat.actions.followUps[f.key]}
+            </button>
+          ))}
+        </motion.div>
+      )}
     </motion.div>
   );
 }

@@ -12,6 +12,8 @@ import java.util.UUID;
 public interface ChatService {
     PageResponse<ChatDto> list(UUID userId, Tab tab, String q, UUID projectId, int page, int size);
 
+    PageResponse<com.learnai.dto.response.ChatSearchHitDto> search(UUID userId, Tab tab, String q, int page, int size);
+
     ChatDto create(UUID userId, CreateChatRequest r);
 
     ChatDto get(UUID userId, UUID chatId);

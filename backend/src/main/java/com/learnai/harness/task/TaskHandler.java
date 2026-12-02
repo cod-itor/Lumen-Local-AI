@@ -33,7 +33,7 @@ public interface TaskHandler {
     /** Apply a valid finalize result inside the turn's transaction; returns `TurnResult.data`. */
     Object apply(HarnessTurn t, JsonNode finalizeResponse);
 
-    /** Side effects when the turn ends FAILED, EXPIRED or CANCELLED (own transaction). */
+    /** Side effects when the turn ends FAILED, EXPIRED, CANCELLED or BLOCKED (own transaction). */
     default void onTerminal(HarnessTurn t, TurnStatus status) {}
 
     /**

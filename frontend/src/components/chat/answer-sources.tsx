@@ -1,17 +1,27 @@
 "use client";
 
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
-import { Check, ExternalLink, Globe } from "lucide-react";
+import { Check, ExternalLink, Globe, Quote } from "lucide-react";
 import { forwardRef, useEffect, useRef, useState } from "react";
 import { Icon } from "@/components/icon";
 import { format } from "@/i18n/messages";
 import { useMessages } from "@/i18n/provider";
 import { recentDate } from "@/lib/citations";
+import { formatReferences, type ReferenceStyle } from "@/lib/citations-export";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import type { WebResult } from "@/lib/harness/webProgress";
 import { DUR, EASE } from "@/lib/motion";
 import { cn } from "@/lib/utils";
 import type { GroundingLevel, SourceDto } from "@/types/api";
 import { Initial } from "./web-search-view";
+import { sourceHref } from "@/lib/source-url";
 
 /**
  * Sources of a general-chat answer (owner: "show the resources on the side … for each question and answer the user is
@@ -24,7 +34,8 @@ export function webSourcesOf(sources: SourceDto[]): SourceDto[] {
   return sources.filter((s) => s.kind === "WEB" && !!s.url && /^https?:\/\//i.test(s.url));
 }
 
-const domainOf = (s: SourceDto) => (s.siteName || safeHost(s.url) || s.title).replace(/^www\./, "");
+// The engine's own host is never shown for a redirect source (lib/source-url).
+const domainOf = (s: SourceDto) => (s.siteName || safeHost(sourceHref(s.url) ?? undefined) || s.title).replace(/^www\./, "");
 
 function safeHost(url?: string) {
   try {
@@ -79,6 +90,8 @@ export type SourcesEntry = {
   level: GroundingLevel | null;
   /** The running turn: the results found so far (before the saved sources exist). */
   live?: { results: WebResult[] } | null;
+  /** When the answer was written: the "accessed" date of copied references. */
+  accessed?: string;
 };
 
 /** Body of the side card. `focusRef`: the region gets focus when the person opens it (that is when it is read out). */
@@ -110,6 +123,7 @@ export const SourcesCard = forwardRef<
       <div className="flex shrink-0 items-center gap-2 px-[18px] pt-[14px] pb-1.5">
         <h2 className="text-[15px] font-semibold text-foreground">{m.sources.title}</h2>
         <div className="flex-1" />
+        {entry && entry.sources.length > 0 && !entry.live && <CopyReferences entry={entry} />}
         {onClose && (
           <button
             type="button"
@@ -148,6 +162,54 @@ export const SourcesCard = forwardRef<
   );
 });
 
+const STYLES: { style: ReferenceStyle; label: string }[] = [
+  { style: "APA", label: "APA" },
+  { style: "MLA", label: "MLA" },
+  { style: "BIBTEX", label: "BibTeX" },
+];
+
+/** "Copy references": the answer's cited sources as an APA, MLA or BibTeX list (sources carry no author: check them). */
+function CopyReferences({ entry }: { entry: SourcesEntry }) {
+  const m = useMessages().app.chat.sources;
+  const [copied, setCopied] = useState(false);
+  const copy = (style: ReferenceStyle) => {
+    const text = formatReferences(entry.sources, style, entry.accessed ?? new Date());
+    void navigator.clipboard
+      ?.writeText(text)
+      .then(() => {
+        setCopied(true);
+        window.setTimeout(() => setCopied(false), 1600);
+      })
+      .catch(() => undefined);
+  };
+  return (
+    <>
+      <DropdownMenu>
+        <DropdownMenuTrigger
+          aria-label={m.copyReferences}
+          title={m.copyReferences}
+          className="flex size-[30px] items-center justify-center rounded-[15px] text-icon transition-colors hover:bg-accent hover:text-foreground"
+        >
+          {copied ? <Check size={15} strokeWidth={2.4} aria-hidden /> : <Quote size={15} aria-hidden />}
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" className="w-56">
+          <DropdownMenuGroup>
+            <DropdownMenuLabel className="leading-[16px] font-normal">{m.checkReferences}</DropdownMenuLabel>
+            {STYLES.map(({ style, label }) => (
+              <DropdownMenuItem key={style} onClick={() => copy(style)}>
+                {format(m.referencesAs, { style: label })}
+              </DropdownMenuItem>
+            ))}
+          </DropdownMenuGroup>
+        </DropdownMenuContent>
+      </DropdownMenu>
+      <span role="status" className="sr-only">
+        {copied ? m.referencesCopied : ""}
+      </span>
+    </>
+  );
+}
+
 function CardBody({ entry, onHover, stageLabel }: { entry: SourcesEntry | null; onHover?: (n: number | null) => void; stageLabel: string | null }) {
   const m = useMessages().app.chat;
   if (!entry) return <p className="pt-1 text-[13px] leading-[19px] text-muted-foreground">{m.sources.empty}</p>;
@@ -164,31 +226,49 @@ function CardBody({ entry, onHover, stageLabel }: { entry: SourcesEntry | null; 
         <ul className="flex flex-col gap-1">
           {entry.sources.map((s) => {
             const date = recentDate(s.publishedAt);
+            const href = sourceHref(s.url);
+            const body = (
+              <>
+                <span className="mt-[1px]">
+                  <Initial domain={domainOf(s)} />
+                </span>
+                <span className="flex min-w-0 flex-1 flex-col gap-[2px]">
+                  <span className="line-clamp-2 text-[13px] leading-[18px] font-medium text-foreground">{s.title || domainOf(s)}</span>
+                  <span className="truncate text-[11.5px] text-muted-foreground">
+                    {domainOf(s)}
+                    {date && ` · ${date}`}
+                  </span>
+                  {!href && <span className="text-[11.5px] text-subtle">{m.sources.linkNotSaved}</span>}
+                </span>
+              </>
+            );
             return (
               <li key={s.n}>
-                <a
-                  href={s.url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  onMouseEnter={() => onHover?.(s.n)}
-                  onMouseLeave={() => onHover?.(null)}
-                  onFocus={() => onHover?.(s.n)}
-                  onBlur={() => onHover?.(null)}
-                  className="group flex gap-2.5 rounded-[12px] px-2 py-2 transition-colors hover:bg-accent focus-visible:bg-accent"
-                >
-                  <span className="mt-[1px]">
-                    <Initial domain={domainOf(s)} />
-                  </span>
-                  <span className="flex min-w-0 flex-1 flex-col gap-[2px]">
-                    <span className="line-clamp-2 text-[13px] leading-[18px] font-medium text-foreground">{s.title || domainOf(s)}</span>
-                    <span className="truncate text-[11.5px] text-muted-foreground">
-                      {domainOf(s)}
-                      {date && ` · ${date}`}
-                    </span>
-                  </span>
-                  <ExternalLink size={12} aria-hidden className="mt-[3px] shrink-0 text-subtle opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100" />
-                  <span className="sr-only">({m.sources.newTab})</span>
-                </a>
+                {href ? (
+                  <a
+                    href={href}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onMouseEnter={() => onHover?.(s.n)}
+                    onMouseLeave={() => onHover?.(null)}
+                    onFocus={() => onHover?.(s.n)}
+                    onBlur={() => onHover?.(null)}
+                    className="group flex gap-2.5 rounded-[12px] px-2 py-2 transition-colors hover:bg-accent focus-visible:bg-accent"
+                  >
+                    {body}
+                    <ExternalLink size={12} aria-hidden className="mt-[3px] shrink-0 text-subtle opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100" />
+                    <span className="sr-only">({m.sources.newTab})</span>
+                  </a>
+                ) : (
+                  // An engine redirect (older answers): plain text, never a link (lib/source-url).
+                  <div
+                    onMouseEnter={() => onHover?.(s.n)}
+                    onMouseLeave={() => onHover?.(null)}
+                    className="flex gap-2.5 rounded-[12px] px-2 py-2"
+                  >
+                    {body}
+                  </div>
+                )}
               </li>
             );
           })}

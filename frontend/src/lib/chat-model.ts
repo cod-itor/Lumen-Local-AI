@@ -33,7 +33,26 @@ export function useChatModel(): ChatModel {
     const reason: FeatureReason = status.reasons.hostChat === "notRunning" ? "notRunning" : "notInstalled";
     return { kind: "hostMissing", provider, reason };
   }
+  // The model in use was uninstalled from this computer's Ollama after it was used.
+  if (provider.kind === "HOST" && provider.available === false) return { kind: "hostMissing", provider, reason: "notInstalled" };
   if (provider.kind === "HOST") return { kind: "ready", provider };
   if (!provider.features.chat) return { kind: "none" };
   return { kind: "ready", provider };
+}
+
+/**
+ * Models that can answer right now (the same rules as useChatModel): the built-in row only while host chat is on,
+ * other rows only with features.chat; in a Documents chat only models that cover documents.
+ */
+export function usableProviders(
+  providers: ProviderDto[],
+  hostChat: boolean,
+  options: { documents?: boolean } = {},
+): ProviderDto[] {
+  return providers.filter(
+    (p) =>
+      p.available !== false && // a HOST model that was uninstalled (shown greyed out in Settings → Models)
+      (p.kind === "HOST" ? hostChat : p.features.chat) &&
+      (!options.documents || p.features.documents),
+  );
 }

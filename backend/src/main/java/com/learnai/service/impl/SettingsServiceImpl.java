@@ -60,7 +60,22 @@ public class SettingsServiceImpl implements SettingsService {
             s.setTimezone(r.timezone());
         }
         if (r.showSpeedStats() != null) s.setShowSpeedStats(r.showSpeedStats());
+        if (r.aboutMe() != null) s.setAboutMe(instruction("aboutMe", r.aboutMe()));
+        if (r.howToAnswer() != null) s.setHowToAnswer(instruction("howToAnswer", r.howToAnswer()));
         return mapper.toDto(s, defaultProviderId(userId));
+    }
+
+    static final int MAX_INSTRUCTION_CHARS = 1500;
+
+    /** A custom-instruction text as stored: trimmed, blank = null; at most 1500 characters, no NUL. */
+    static String instruction(String field, String text) {
+        String t = text.strip();
+        if (t.isEmpty()) return null;
+        if (t.indexOf('\0') >= 0) throw ApiException.validation(field, field + " contains an invalid character");
+        if (t.codePointCount(0, t.length()) > MAX_INSTRUCTION_CHARS) {
+            throw ApiException.validation(field, field + " must be at most " + MAX_INSTRUCTION_CHARS + " characters");
+        }
+        return t;
     }
 
     private UserSettings load(UUID userId) {

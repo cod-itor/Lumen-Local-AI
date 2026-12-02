@@ -75,9 +75,13 @@ def build_messages(
     injection_suspected: bool,
     format_hint: str | None = None,
     with_example: bool = True,
+    preferences: str | None = None,
+    info: dict[str, Any] | None = None,
 ) -> tuple[list[dict[str, str]], int]:
     """`with_example=False`: a question about the chat itself; the mode's example dialogue would read as earlier
-    messages of this chat (llama3.2 answered "what was my first question" with the example's question)."""
+    messages of this chat (llama3.2 answered "what was my first question" with the example's question).
+    `preferences`: the person's custom instructions block (app/harness/custom_instructions.py), after the rules; left
+    out first when the prompt is tight (`info["preferences"]` says USED or DROPPED_TIGHT)."""
     harness = rules.harness
     factor = float(profile.get("tokenFactor", 1.0))
     ctx = int(profile["contextWindow"])
@@ -128,6 +132,14 @@ def build_messages(
         core = user_msg(text)
 
     rest = avail - est(system) - est(core)
+    if preferences:
+        cost = est(preferences) + 2
+        free = int((harness.get("customInstructions") or {}).get("minFreeTokens", 700))
+        fits = est(system) + cost <= harness["budgets"]["systemMaxShare"] * avail and rest - cost >= free
+        if fits:
+            system, rest = f"{system}\n\n{preferences}", rest - cost
+        if info is not None:
+            info["preferences"] = "USED" if fits else "DROPPED_TIGHT"
     hist_out: list[dict[str, str]] = []
     used = 0
     for i in range(len(history) - 2, -1, -2):  # newest pair first

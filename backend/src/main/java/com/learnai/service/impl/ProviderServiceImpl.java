@@ -30,7 +30,10 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 
@@ -49,72 +52,96 @@ public class ProviderServiceImpl implements ProviderService {
     private volatile JsonNode catalogCache;
     private volatile Instant catalogAt = Instant.EPOCH;
 
+    /** The name of the single automatic HOST row before there was one row per model; renamed to its model. */
+    static final String LEGACY_HOST_NAME = "Host model";
+
     /**
-     * Keeps the automatic HOST row in line with what the AI service reports: `setup.sh` can leave the built-in model
-     * out or pick another one. Host chat off → the row stays (old turns and Model Test runs point at it) but it is
-     * not the default; host chat on → the row follows the current host model.
+     * One automatic HOST row per chat model installed on the host, as the AI service reports them: a new model gets
+     * its row, a removed one loses it (kept, as not available, when turns or Model Test runs used it). Host chat off
+     * or the AI service down → the rows stay as they are (Ollama may only be stopped).
      */
     @Override
     public List<ProviderDto> list(UUID userId) {
         JsonNode caps = features.capabilitiesOrNull();
-        boolean hostUsable = caps == null || AiFeatures.on(caps, HOST_CHAT); // AI service down: rows stay as they are
-        if (caps != null) {
-            ensureHost(userId, caps);
-            if (hostUsable) {
-                providers.findByUserIdAndKind(userId, ProviderKind.HOST).ifPresent(h -> followHostModel(h, caps));
-            }
-        }
-        tx.executeWithoutResult(s -> fixDefault(userId, hostUsable));
+        if (caps != null && AiFeatures.on(caps, HOST_CHAT)) syncHost(userId, caps);
+        tx.executeWithoutResult(s -> fixDefault(userId, caps));
         return providers.findByUserIdOrderByCreatedAtAsc(userId).stream().map(p -> toDto(p, caps)).toList();
     }
 
     /**
-     * No default → the first row that can answer becomes it; a HOST row that cannot answer (host chat off) gives it
-     * to the first other row. Host chat coming back does not move the default back to HOST.
+     * No default, or one that cannot answer (a HOST row while host chat is off or its model is not installed) →
+     * the AI service's default model's row, else the first row that can answer. Host chat coming back does not move
+     * the default back to HOST.
      */
-    private void fixDefault(UUID userId, boolean hostUsable) {
+    private void fixDefault(UUID userId, JsonNode caps) {
         providers.lockUser(userId);
         List<ModelProvider> all = providers.findByUserIdOrderByCreatedAtAsc(userId);
         ModelProvider current = all.stream().filter(ModelProvider::isDefaultProvider).findFirst().orElse(null);
-        if (current != null && (hostUsable || current.getKind() != ProviderKind.HOST)) return;
+        if (current != null && usable(current, caps)) return;
         if (current != null) {
             providers.clearDefault(userId);
             all = providers.findByUserIdOrderByCreatedAtAsc(userId);
         }
-        all.stream().filter(p -> hostUsable || p.getKind() != ProviderKind.HOST).findFirst()
+        String preferred = caps == null ? null : caps.path("defaultChatModel").asString(null);
+        List<ModelProvider> candidates = all.stream().filter(p -> usable(p, caps)).toList();
+        candidates.stream().filter(p -> p.getKind() == ProviderKind.HOST && sameModel(p.getModel(), preferred))
+                .findFirst().or(() -> candidates.stream().findFirst())
                 .ifPresent(p -> p.setDefaultProvider(true));
     }
 
     /**
-     * The HOST row with the model the AI service serves now. The profile is fetched before the transaction; the row
-     * is then read again under its lock and only the model, profile and status change, so a rename or a default
-     * change made meanwhile is kept. The change commits on its own: a caller's transaction (Model Test start) would
-     * otherwise keep the row locked through its own AI calls.
+     * Adds a row for every installed chat model the user has none for, removes the rows of models no longer
+     * installed (unless used), and renames the old single row to its model. Profiles are fetched before the
+     * transaction; the transaction commits on its own, so a caller's transaction does not keep the user lock
+     * through its own AI calls.
      */
-    private ModelProvider followHostModel(ModelProvider host, JsonNode caps) {
-        String model = hostModelName(caps);
-        if (model == null || servesHostModel(caps, host.getModel())) return host;
-        ObjectNode none = json.createObjectNode();
-        JsonNode profile;
-        try {
-            profile = ai.profile(ProviderKind.HOST.name(), model, none);
-        } catch (AiServiceException e) {
-            return host; // tried again on the next read
+    private void syncHost(UUID userId, JsonNode caps) {
+        List<String> installed = hostModels(caps);
+        if (installed.isEmpty()) return;
+        List<ModelProvider> hostRows = providers.findByUserIdOrderByCreatedAtAsc(userId).stream()
+                .filter(p -> p.getKind() == ProviderKind.HOST).toList();
+        Map<String, JsonNode> profiles = new LinkedHashMap<>();
+        for (String m : installed) {
+            if (hostRows.stream().anyMatch(p -> sameModel(p.getModel(), m))) continue;
+            try {
+                profiles.put(m, ai.profile(ProviderKind.HOST.name(), m, null));
+            } catch (AiServiceException e) {
+                // the row is created on a later read
+            }
         }
-        ModelProvider saved = ownTx().execute(s -> {
-            ModelProvider fresh = providers.findForUpdate(host.getId()).orElse(null);
-            if (fresh == null || servesHostModel(caps, fresh.getModel())) return fresh;
-            log.info("Host provider {} follows the host model {} → {}", fresh.getId(), fresh.getModel(), model);
-            fresh.setModel(model);
-            fresh.setProfileOverrides(none);
-            fresh.setModelProfile(profile);
-            fresh.setProfileRulesVersion(caps.path("rulesVersion").asString(null));
-            fresh.setStatus(ProviderStatus.UNTESTED);
-            fresh.setLastTestMessage(null);
-            fresh.setLastTestedAt(null);
-            return fresh;
-        });
-        return saved == null ? host : saved;
+        boolean changes = !profiles.isEmpty() || hostRows.stream()
+                .anyMatch(p -> !installed(caps, p.getModel()) || LEGACY_HOST_NAME.equals(p.getName()));
+        if (!changes) return;
+        String rulesVersion = caps.path("rulesVersion").asString(null);
+        try {
+            ownTx().executeWithoutResult(s -> {
+                providers.lockUser(userId);
+                List<ModelProvider> rows = providers.findByUserIdOrderByCreatedAtAsc(userId).stream()
+                        .filter(p -> p.getKind() == ProviderKind.HOST).toList();
+                for (ModelProvider p : rows) {
+                    if (installed(caps, p.getModel())) {
+                        if (LEGACY_HOST_NAME.equals(p.getName())) p.setName(displayName(p.getModel()));
+                    } else if (!providers.hasHistory(p.getId())) {
+                        log.info("Host provider {} removed: {} is no longer installed", p.getId(), p.getModel());
+                        providers.delete(p);
+                        providers.flush();
+                    } else if (LEGACY_HOST_NAME.equals(p.getName())) {
+                        p.setName(displayName(p.getModel()));
+                    }
+                }
+                for (Map.Entry<String, JsonNode> e : profiles.entrySet()) {
+                    if (rows.stream().anyMatch(p -> sameModel(p.getModel(), e.getKey()))) continue;
+                    providers.saveAndFlush(ModelProvider.builder()
+                            .userId(userId).name(displayName(e.getKey())).kind(ProviderKind.HOST).model(e.getKey())
+                            .modelProfile(e.getValue()).profileOverrides(json.createObjectNode())
+                            .profileRulesVersion(rulesVersion).defaultProvider(false).build());
+                }
+            });
+        } catch (DataIntegrityViolationException e) {
+            // Every writer of these rows takes the user lock first, so this means a writer that does not: the list
+            // still loads, with the rows as they are.
+            log.warn("Host providers for {} not synced: {}", userId, e.getMostSpecificCause().getMessage());
+        }
     }
 
     /** A transaction of its own, also when the caller has one (REQUIRES_NEW). */
@@ -124,58 +151,71 @@ public class ProviderServiceImpl implements ProviderService {
         return t;
     }
 
-    /** The AI service's default chat model when it serves it, else the first one it serves; null when none. */
-    static String hostModelName(JsonNode caps) {
-        JsonNode models = caps.path("hostChatModels");
-        if (models.isEmpty()) return null;
+    /** The installed host chat models, the AI service's default first. */
+    static List<String> hostModels(JsonNode caps) {
+        List<String> out = new ArrayList<>();
         String preferred = caps.path("defaultChatModel").asString(null);
-        return servesHostModel(caps, preferred) ? preferred : models.get(0).asString();
+        for (JsonNode m : caps.path("hostChatModels")) {
+            String name = m.asString("");
+            if (name.isBlank() || out.stream().anyMatch(x -> sameModel(x, name))) continue;
+            if (sameModel(name, preferred)) out.addFirst(name);
+            else out.add(name);
+        }
+        return out;
     }
 
-    private static boolean servesHostModel(JsonNode caps, String model) {
+    /** Whether the AI service reports `model` as an installed host chat model. */
+    static boolean installed(JsonNode caps, String model) {
         for (JsonNode m : caps.path("hostChatModels")) {
-            if (m.asString().equals(model)) return true;
+            if (sameModel(m.asString(""), model)) return true;
         }
         return false;
+    }
+
+    /** Ollama tags: "llama3.2" and "llama3.2:latest" are the same model. */
+    static boolean sameModel(String a, String b) {
+        return a != null && b != null && bareTag(a).equals(bareTag(b));
+    }
+
+    private static String bareTag(String tag) {
+        String t = tag.trim();
+        return t.endsWith(":latest") ? t.substring(0, t.length() - ":latest".length()) : t;
+    }
+
+    /** A row's name: the model's own name (the column holds 60 characters). */
+    private static String displayName(String model) {
+        String n = bareTag(model);
+        return n.length() > 60 ? n.substring(0, 60) : n;
+    }
+
+    /** Whether the row can answer now; unknown (AI service down) counts as yes. */
+    private static boolean usable(ModelProvider p, JsonNode caps) {
+        return p.getKind() != ProviderKind.HOST || caps == null
+                || (AiFeatures.on(caps, HOST_CHAT) && installed(caps, p.getModel()));
+    }
+
+    /** 503 FEATURE_UNAVAILABLE for a HOST row that cannot answer now; nothing when it can or nobody knows. */
+    private static void requireUsable(ModelProvider p, JsonNode caps) {
+        if (p.getKind() != ProviderKind.HOST || caps == null) return;
+        if (!AiFeatures.on(caps, HOST_CHAT)) throw AiFeatures.unavailable(HOST_CHAT, caps);
+        if (!installed(caps, p.getModel())) {
+            Map<String, Object> details = new LinkedHashMap<>(AiFeatures.details("hostChat", "notInstalled"));
+            details.put("model", p.getModel());
+            throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "FEATURE_UNAVAILABLE", notInstalled(p), details);
+        }
+    }
+
+    private static String notInstalled(ModelProvider p) {
+        return p.getModel() + " is not installed on this computer any more. Install it again with \"ollama pull "
+                + p.getModel() + "\", or remove this entry.";
     }
 
     @Override
     public ModelProvider forTurn(UUID userId, UUID providerId) {
         ModelProvider p = own(userId, providerId);
-        if (p.getKind() != ProviderKind.HOST) return p;
-        JsonNode caps = features.capabilitiesOrNull();
-        if (caps == null) return p; // the turn reports AI_SERVICE_UNAVAILABLE as before
-        if (!AiFeatures.on(caps, HOST_CHAT)) throw AiFeatures.unavailable(HOST_CHAT, caps);
-        return followHostModel(p, caps);
-    }
-
-    private void ensureHost(UUID userId, JsonNode caps) {
-        if (providers.findByUserIdAndKind(userId, ProviderKind.HOST).isPresent()) return;
-        String model = hostModelName(caps);
-        if (!AiFeatures.on(caps, HOST_CHAT) || model == null) return;
-        JsonNode profile;
-        try {
-            profile = ai.profile("HOST", model, null);
-        } catch (AiServiceException e) {
-            return; // the list still loads; the row is created on a later read
-        }
-        try {
-            tx.executeWithoutResult(s -> {
-                providers.lockUser(userId);
-                List<ModelProvider> all = providers.findByUserIdOrderByCreatedAtAsc(userId);
-                if (all.stream().anyMatch(p -> p.getKind() == ProviderKind.HOST)) return;
-                providers.saveAndFlush(ModelProvider.builder()
-                        .userId(userId).name("Host model").kind(ProviderKind.HOST).model(model)
-                        .modelProfile(profile).profileOverrides(json.createObjectNode())
-                        .profileRulesVersion(caps.path("rulesVersion").asString(null))
-                        .defaultProvider(all.stream().noneMatch(ModelProvider::isDefaultProvider))
-                        .build());
-            });
-        } catch (DataIntegrityViolationException e) {
-            // Every writer of these rows takes the user lock first, so this means a writer that does not: the list
-            // still loads, with the rows as they are.
-            log.warn("Host provider for {} not created: {}", userId, e.getMostSpecificCause().getMessage());
-        }
+        // AI service down: the turn reports AI_SERVICE_UNAVAILABLE as before.
+        requireUsable(p, p.getKind() == ProviderKind.HOST ? features.capabilitiesOrNull() : null);
+        return p;
     }
 
     @Override
@@ -188,16 +228,14 @@ public class ProviderServiceImpl implements ProviderService {
     }
 
     /**
-     * A HOST row while host chat is off → 503 FEATURE_UNAVAILABLE. Joins the caller's transaction (PATCH /settings),
+     * A HOST row while host chat is off or its model is not installed → 503 FEATURE_UNAVAILABLE. Joins the caller's transaction (PATCH /settings),
      * which keeps the lock until it commits, so `/capabilities` (up to 5 s) is read before the lock is taken.
      */
     @Override
     public ProviderDto setDefault(UUID userId, UUID providerId) {
         ModelProvider p = own(userId, providerId);
         JsonNode caps = features.capabilitiesOrNull();
-        if (p.getKind() == ProviderKind.HOST && caps != null && !AiFeatures.on(caps, HOST_CHAT)) {
-            throw AiFeatures.unavailable(HOST_CHAT, caps);
-        }
+        requireUsable(p, caps);
         ModelProvider saved = tx.execute(s -> {
             providers.lockUser(userId);
             providers.clearDefault(userId);
@@ -234,7 +272,6 @@ public class ProviderServiceImpl implements ProviderService {
         String finalModel = model;
         String finalBaseUrl = baseUrl;
         JsonNode caps = features.capabilitiesOrNull();
-        boolean hostOff = caps != null && !AiFeatures.on(caps, HOST_CHAT);
         ModelProvider saved = tx.execute(s -> {
             // Decided after the user lock, from the rows committed by then: an automatic HOST row created at the
             // same moment is either seen here or created after this row (and then not as the default).
@@ -242,7 +279,7 @@ public class ProviderServiceImpl implements ProviderService {
             // is off is not one, even before a list has moved the default away from it).
             providers.lockUser(userId);
             boolean hasDefault = providers.findByUserIdOrderByCreatedAtAsc(userId).stream()
-                    .anyMatch(p -> p.isDefaultProvider() && !(hostOff && p.getKind() == ProviderKind.HOST));
+                    .anyMatch(p -> p.isDefaultProvider() && usable(p, caps));
             boolean makeDefault = !hasDefault || Boolean.TRUE.equals(r.makeDefault());
             if (makeDefault) providers.clearDefault(userId);
             return providers.saveAndFlush(ModelProvider.builder()
@@ -277,7 +314,7 @@ public class ProviderServiceImpl implements ProviderService {
             String m = switch (p.getKind()) {
                 case BROWSER -> browserEntryId(r.model().trim());
                 case LOCAL_OLLAMA -> checkTag(r.model().trim());
-                case HOST -> hostModel(r.model().trim());
+                case HOST -> hostModel(p, r.model().trim());
                 case REMOTE_URL -> throw remoteDisabled();
             };
             if (!m.equals(p.getModel())) {
@@ -313,10 +350,13 @@ public class ProviderServiceImpl implements ProviderService {
     @Override
     public void delete(UUID userId, UUID providerId) {
         ModelProvider p = own(userId, providerId);
-        if (p.getKind() == ProviderKind.HOST) {
+        JsonNode caps = features.capabilitiesOrNull();
+        // A HOST row of an installed model is the model itself; one whose model was removed (kept for its history)
+        // can be removed. Unknown (AI service down) counts as installed.
+        if (p.getKind() == ProviderKind.HOST && usable(p, caps)
+                && !(caps != null && !AiFeatures.on(caps, HOST_CHAT))) {
             throw new ApiException(HttpStatus.CONFLICT, "CANNOT_DELETE_HOST", "The host model can't be removed.");
         }
-        boolean hostUsable = !features.knownOff(HOST_CHAT);
         tx.executeWithoutResult(s -> {
             providers.lockUser(userId);
             List<ModelProvider> all = providers.findByUserIdOrderByCreatedAtAsc(userId);
@@ -325,8 +365,7 @@ public class ProviderServiceImpl implements ProviderService {
             providers.delete(row);
             providers.flush();
             if (row.isDefaultProvider()) {
-                List<ModelProvider> rest = all.stream().filter(x -> x != row)
-                        .filter(x -> hostUsable || x.getKind() != ProviderKind.HOST).toList();
+                List<ModelProvider> rest = all.stream().filter(x -> x != row).filter(x -> usable(x, caps)).toList();
                 ModelProvider next = rest.stream().filter(x -> x.getKind() == ProviderKind.HOST).findFirst()
                         .orElse(rest.isEmpty() ? null : rest.getFirst());
                 if (next != null) next.setDefaultProvider(true);
@@ -450,11 +489,10 @@ public class ProviderServiceImpl implements ProviderService {
         throw ApiException.validation("model", "model must be one of the browser models in the catalog");
     }
 
-    private String hostModel(String model) {
-        for (JsonNode m : ai.capabilities().path("hostChatModels")) {
-            if (model.equals(m.asString())) return model;
-        }
-        throw ApiException.validation("model", "model must be one of the server's chat models");
+    /** A HOST row keeps its model: every installed model has a row of its own. */
+    private static String hostModel(ModelProvider p, String model) {
+        if (sameModel(p.getModel(), model)) return p.getModel();
+        throw ApiException.validation("model", "Each installed model has its own entry; pick that one instead.");
     }
 
     private static String ollamaUrl(String raw) {
@@ -522,17 +560,19 @@ public class ProviderServiceImpl implements ProviderService {
     /** `caps` null = the AI service is down: features unknown, shown as off. */
     private static ProviderDto toDto(ModelProvider p, JsonNode caps) {
         boolean known = caps != null;
-        // A HOST row while host chat is off cannot answer: no chat features, shown as FAILED with what to do.
-        // Only the DTO says so; the stored status comes back when the built-in model is installed again.
+        // A HOST row while host chat is off, or whose model is not installed, cannot answer: no chat features,
+        // shown as FAILED with what to do. Only the DTO says so; the stored status comes back with the model.
         boolean hostOff = p.getKind() == ProviderKind.HOST && known && !AiFeatures.on(caps, HOST_CHAT);
-        boolean chat = !hostOff;
+        boolean missing = p.getKind() == ProviderKind.HOST && known && !hostOff && !installed(caps, p.getModel());
+        boolean chat = !hostOff && !missing;
         boolean documents = chat && known && AiFeatures.on(caps, AiFeatures.Feature.DOCUMENTS);
         boolean web = chat && known && AiFeatures.on(caps, AiFeatures.Feature.WEB_SEARCH);
         boolean images = p.getKind() == ProviderKind.HOST && known && AiFeatures.on(caps, AiFeatures.Feature.IMAGES);
         return new ProviderDto(p.getId(), p.getName(), p.getKind(), ProviderKindSide.of(p.getKind()), p.getBaseUrl(),
                 p.getModel(), p.getApiKeyEncrypted() != null, p.isDefaultProvider(),
-                hostOff ? ProviderStatus.FAILED : p.getStatus(), p.getLastTestedAt(),
-                hostOff ? AiFeatures.message(HOST_CHAT, caps) : p.getLastTestMessage(), p.getModelProfile(),
-                new ProviderDto.Features(chat, documents, web, chat, images), p.getCreatedAt());
+                chat ? p.getStatus() : ProviderStatus.FAILED, p.getLastTestedAt(),
+                hostOff ? AiFeatures.message(HOST_CHAT, caps) : missing ? notInstalled(p) : p.getLastTestMessage(),
+                p.getModelProfile(), new ProviderDto.Features(chat, documents, web, chat, images && !missing),
+                p.getCreatedAt(), !missing);
     }
 }

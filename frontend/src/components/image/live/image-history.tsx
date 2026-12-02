@@ -6,14 +6,15 @@ import { motion } from "motion/react";
 import Image from "next/image";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { setupErrorOf, useFeatureText } from "@/components/app/setup-notice";
+import { useFeatureText } from "@/components/app/setup-notice";
 import { Icon } from "@/components/icon";
 import { format } from "@/i18n/messages";
 import { useLocale, useMessages } from "@/i18n/provider";
-import { api, ApiError } from "@/lib/api";
+import { api } from "@/lib/api";
 import { followJob, useImages } from "@/lib/images";
 import { DUR, EASE } from "@/lib/motion";
 import { useOptionalStatus } from "@/lib/status";
+import { errorText } from "@/lib/error-text";
 import { cn } from "@/lib/utils";
 import type { ImageDto, ImageSessionDto, PageResponse } from "@/types/api";
 
@@ -296,7 +297,7 @@ function Viewer({
         if (label === "bg") onShow(made[0].id);
       } else setError(format(msgs.app.image.live.failed, { reason: job?.error ?? "" }));
     } catch (e) {
-      setError(setupErrorOf(msgs.app.setup, e, status) ?? (e instanceof ApiError ? e.message : String(e)));
+      setError(errorText(msgs.app, e, status));
     } finally {
       setBusy(null);
     }
@@ -308,7 +309,7 @@ function Viewer({
       await api.del(`/api/images/${img.id}`);
       onRemoved(img.id);
     } catch (e) {
-      setError(e instanceof ApiError ? e.message : String(e));
+      setError(errorText(msgs.app, e, status));
     }
   };
 

@@ -69,4 +69,11 @@ app:
     force-strict-profile: ${FORCE_STRICT_PROFILE:false}
     provider-key-secret: ${PROVIDER_KEY_SECRET:}
     guardrail-toggles: ${GUARDRAIL_TOGGLES:true}   # rules panel: may a person switch harness rules off
+  pages:
+    max-content-kb: ${PAGE_MAX_CONTENT_KB:256}
+    max-per-user: ${PAGE_MAX_PER_USER:200}
+    max-versions: ${PAGE_MAX_VERSIONS:30}
+    quota-mb: ${PAGES_QUOTA_MB:50}          # page text of one account, pages plus versions
+    auto-snapshot-minutes: 10
+    max-pending-proposals: 12
   admin-emails: ${ADMIN_EMAILS:}

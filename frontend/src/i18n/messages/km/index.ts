@@ -7,3 +7,4 @@ export { roadmap } from "./roadmap";
 export { providers } from "./providers";
 export { evals } from "./evals";
 export { rules } from "./rules";
+export { pages } from "./pages";

@@ -1,0 +1,183 @@
+#!/bin/sh
+# The `lumen` command (install.sh links it into ~/.local/bin). It finds the Lumen folder from its own real path
+# and hands the work to ./start.sh and ./setup.sh. POSIX sh; `lumen help` lists the commands.
+
+lumen_main() {
+  # ---- where Lumen is: follow the link(s) to this file, then two folders up
+  src=$0
+  case $src in */*) ;; *) src=$(command -v -- "$src" 2>/dev/null || echo "$src") ;; esac
+  n=0
+  while [ -L "$src" ] && [ "$n" -lt 40 ]; do
+    dir=$(cd -P "$(dirname "$src")" && pwd)
+    src=$(readlink "$src")
+    case $src in /*) ;; *) src="$dir/$src" ;; esac
+    n=$((n + 1))
+  done
+  root=$(cd -P "$(dirname "$src")/.." 2>/dev/null && pwd)
+  if [ -z "$root" ] || [ ! -f "$root/start.sh" ] || [ ! -f "$root/setup.sh" ]; then
+    echo "LUMEN-NOT-FOUND  The Lumen folder this command belongs to is gone (looked in ${root:-?})."
+    echo "      Do:   Install it again: curl -fsSL https://raw.githubusercontent.com/cod-itor/Lumen-Local-AI/main/install.sh | sh"
+    return 1
+  fi
+  link=${HOME:-}/.local/bin/lumen
+
+  cmd=${1:-start}
+  case $cmd in -*) cmd=start ;; *) [ $# -gt 0 ] && shift ;; esac
+
+  case $cmd in
+    start) exec bash "$root/start.sh" "$@" ;;
+    stop) exec bash "$root/start.sh" --stop "$@" ;;
+    status) exec bash "$root/start.sh" --status "$@" ;;
+    setup) exec bash "$root/setup.sh" "$@" ;;
+    check)
+      bash "$root/setup.sh" --check "$@"
+      a=$?
+      echo ""
+      bash "$root/start.sh" --check "$@"
+      b=$?
+      [ "$a" = 0 ] && [ "$b" = 0 ] ;;
+    update) lumen_update ;;
+    logs) lumen_logs "$@" ;;
+    where)
+      echo "Lumen folder:   $root"
+      if [ -L "$link" ]; then echo "Command link:   $link"; else echo "Command link:   none (run it as $root/scripts/lumen)"; fi
+      echo "Logs:           $root/logs (setup's: $root/.lumen/logs)"
+      echo "Settings:       $root/ai-service/.env, $root/backend/.env, $root/frontend/.env.local (never shown here)"
+      echo "Your files:     $root/storage" ;;
+    uninstall) lumen_uninstall ;;
+    version)
+      if v=$(git -C "$root" log -1 --format='%h from %cd' --date=short 2>/dev/null) && [ -n "$v" ]; then echo "Lumen $v ($root)"
+      else echo "Lumen (version unknown: $root is not a git copy)"; fi ;;
+    help | -h | --help) lumen_help ;;
+    *) echo "Unknown command: $cmd"; echo ""; lumen_help; return 2 ;;
+  esac
+}
+
+lumen_help() {
+  cat <<'EOF'
+Usage: lumen [command] [options]
+
+  lumen, lumen start   start Lumen (the first time, it runs setup first); options go to ./start.sh, e.g. --no-open
+  lumen stop           stop what lumen start started
+  lumen status         show what is running
+  lumen setup          check this computer, choose features, install them (again at any time to change them)
+  lumen check          only check: what setup and start would find (changes nothing)
+  lumen update         get the newest Lumen (refused while you have local changes)
+  lumen logs [part]    the latest lines of a log: website, backend, ai, docker, or a setup step; add -f to follow
+  lumen where          where Lumen, its logs and settings are
+  lumen uninstall      remove the lumen command (asks before anything more)
+  lumen version        which version is installed
+  lumen help           this text
+EOF
+}
+
+# answers: from the terminal only (LUMEN_TTY for tests; "none" = no terminal). No terminal = the default.
+lumen_ask() { # <question> <default y|n>
+  t=${LUMEN_TTY:-/dev/tty}
+  if [ "$t" = none ] || { [ -z "${LUMEN_TTY:-}" ] && ! { [ -t 0 ] || (exec </dev/tty) 2>/dev/null; }; }; then [ "$2" = y ]; return; fi
+  if [ "$2" = y ]; then printf '%s [Y/n] ' "$1"; else printf '%s [y/N] ' "$1"; fi
+  if [ -n "${LUMEN_TTY:-}" ]; then
+    ans=$(sed -n "$((${LUMEN_ASKED:-0} + 1))p" "$t"); LUMEN_ASKED=$((${LUMEN_ASKED:-0} + 1)); echo "$ans"
+  else
+    IFS= read -r ans </dev/tty || { echo; [ "$2" = y ]; return; }
+  fi
+  case $ans in [Yy] | [Yy][Ee][Ss]) return 0 ;; [Nn] | [Nn][Oo]) return 1 ;; *) [ "$2" = y ] ;; esac
+}
+
+lumen_update() {
+  if [ ! -d "$root/.git" ]; then
+    echo "$root is not a git copy, so lumen update cannot update it. Install again with the line in the README."
+    return 1
+  fi
+  changes=$(git -C "$root" status --porcelain 2>/dev/null)
+  if [ -n "$changes" ]; then
+    echo "LUMEN-LOCAL-CHANGES  Not updated: these files in $root were changed here:"
+    printf '%s\n' "$changes" | head -n 10 | sed 's/^/      /'
+    echo "      Do:   Keep them aside (git -C \"$root\" stash) or undo them, then run lumen update again."
+    return 1
+  fi
+  deps='ai-service/uv.lock ai-service/pyproject.toml frontend/package-lock.json backend/pom.xml docker-compose.yml rules/models.yaml'
+  before=$(git -C "$root" rev-parse HEAD 2>/dev/null)
+  echo "Getting the newest Lumen…"
+  if ! GIT_TERMINAL_PROMPT=0 git -C "$root" pull --ff-only -q; then
+    echo "LUMEN-UPDATE-FAILED  The update did not work (see git's message above). Nothing was changed."
+    echo "      Do:   Check the internet connection and try again: lumen update"
+    return 1
+  fi
+  after=$(git -C "$root" rev-parse HEAD 2>/dev/null)
+  if [ "$before" = "$after" ]; then echo "Lumen is already up to date."; return 0; fi
+  echo "Updated to $(git -C "$root" log -1 --format='%h from %cd' --date=short)."
+  # shellcheck disable=SC2086
+  if [ -n "$(git -C "$root" diff --name-only "$before" "$after" -- $deps 2>/dev/null)" ]; then
+    echo "Lumen's libraries or models changed: run lumen setup before the next start (it only installs what changed)."
+  else
+    echo "Next: lumen (a running Lumen keeps the old version until it is restarted: lumen stop, then lumen)"
+  fi
+}
+
+lumen_logs() {
+  part=${1:-}
+  [ $# -gt 0 ] && shift
+  case $part in
+    '' )
+      echo "Logs (show one with: lumen logs <part>, follow it with: lumen logs <part> -f):"
+      for f in "$root"/logs/*.log "$root"/.lumen/logs/*.log; do
+        [ -f "$f" ] && printf '  %-22s %s\n' "$(basename "$f" .log)" "${f#"$root"/}"
+      done
+      return 0 ;;
+    web | website | frontend) f=$root/logs/frontend.log ;;
+    ai | ai-service) f=$root/logs/ai-service.log ;;
+    backend | docker | ollama) f=$root/logs/$part.log ;;
+    *) f=$root/logs/$part.log; [ -f "$f" ] || f=$root/.lumen/logs/$part.log ;;
+  esac
+  if [ ! -f "$f" ]; then echo "No log called $part yet. lumen logs lists the ones there are."; return 1; fi
+  # secrets are removed from every line shown (same rules as setup.sh and start.sh)
+  if [ "${1:-}" = -f ]; then
+    tail -n 40 -f "$f" | while IFS= read -r l; do printf '%s\n' "$l" | lumen_redact; done
+  else
+    tail -n "${LUMEN_LOG_LINES:-60}" "$f" | lumen_redact
+  fi
+}
+
+lumen_redact() {
+  sed -E \
+    -e 's#((postgres|postgresql|jdbc:postgresql|mysql|redis)://)[^[:space:]"]*#\1<removed>#g' \
+    -e 's/((TOKEN|Token|token|SECRET|Secret|secret|PASSWORD|Password|password|PASSWD|KEY|Key|_key|JWT)[A-Za-z_]*["]?[[:space:]]*[=:][[:space:]]*["]?)[^[:space:]",}]+/\1<removed>/g' \
+    -e 's/(Bearer|bearer)[[:space:]]+[^[:space:]]+/\1 <removed>/g' \
+    -e 's/(generated security password:)[[:space:]]*[^[:space:]]+/\1 <removed>/g' \
+    -e 's/[A-Za-z0-9+_=-]{32,}/<removed>/g'
+}
+
+lumen_uninstall() {
+  echo "Uninstall Lumen. What there is:"
+  echo "  1. the command link   $link"
+  echo "  2. the Lumen folder   $root"
+  echo "     (the code, your settings with their secrets, uploads in storage/, model files in ai-service/models)"
+  echo "  3. Docker's database volume lumen_pgdata (accounts, chats, pages) and Lumen's Docker images"
+  echo "  4. the Ollama models (llama3.2, embeddinggemma), which other programs may use too"
+  echo ""
+  if [ -L "$link" ] && lumen_ask "Remove the command link (1)?" n; then
+    rm -f "$link" && echo "  Removed $link."
+  else
+    echo "  The command link is kept."
+  fi
+  if lumen_ask "Also delete the whole Lumen folder (2), with your settings and uploads? This cannot be undone." n; then
+    if lumen_ask "Sure? Delete $root and everything in it?" n; then
+      if bash "$root/start.sh" --status 2>/dev/null | grep -q 'running ('; then
+        echo "  Lumen is running: stop it first (lumen stop), then run lumen uninstall again. The folder is kept."
+      else
+        cd / && rm -rf -- "$root" && echo "  Deleted $root."
+      fi
+    else
+      echo "  The folder is kept."
+    fi
+  else
+    echo "  The folder is kept."
+  fi
+  echo ""
+  echo "Docker's data and the Ollama models are never removed by this command. To remove them yourself:"
+  echo "  database (all accounts and chats):  docker volume rm lumen_pgdata"
+  echo "  models (if nothing else uses them): ollama rm llama3.2 embeddinggemma"
+}
+
+lumen_main "$@"

@@ -11,7 +11,10 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation, getcontext
 from fractions import Fraction
+from functools import lru_cache
 from typing import Any
+
+from app.harness.digits import ASCII_TO_KHMER, KHMER_DIGIT, has_khmer, to_ascii
 
 # ---------------------------------------------------------------- text with an origin map
 
@@ -64,9 +67,12 @@ _THOUSANDS = re.compile(r"(?<=\d),(?=\d{3}(?!\d))")
 _X_BETWEEN = re.compile(r"(?<=\d)\s*[xX×]\s*(?=\d)")
 _PERCENT_OF = re.compile(r"(\d+(?:\.\d+)?)\s*%\s*of\s*(\d+(?:\.\d+)?)", _W)
 _PERCENT = re.compile(r"(\d+(?:\.\d+)?)\s*%")
-_DATES_TIMES = re.compile(r"\d{4}-\d{1,2}-\d{1,2}|\d{1,2}/\d{1,2}/\d{2,4}|\d{1,2}:\d{2}")
+# dates and times are blanked before the calculator looks (QA, 2026-12-02: "ថ្ងៃទី ១៥-១-២០២៦" gave -2012)
+_DATES_TIMES = re.compile(
+    r"\d{4}-\d{1,2}-\d{1,2}|(?<![\d.])\d{1,2}[-.]\d{1,2}[-.]\d{4}(?!\d)|\d{1,2}/\d{1,2}/\d{2,4}|\d{1,2}:\d{2}"
+)
 _CANDIDATE = re.compile(r"(?:sqrt\(|[\d.+\-*/^() ])+")
-_HAS_OP = re.compile(r"[\d)]\s*[-+*/^]\s*[\d(s]")
+_HAS_OP = re.compile(r"[\d)]\s*[-+*/^]\s*[\d(s]|sqrt\(\s*[\d(]")
 _RANGE = re.compile(r"\d+-\d+")
 _CUES = re.compile(
     r"\b(calculate|compute|solve|evaluate|what is|what's|how much|how many|equals?)\b|=|ប៉ុន្មាន", re.IGNORECASE
@@ -85,20 +91,57 @@ class Calc:
 _MAX_BITS = 4096
 
 
+@lru_cache(maxsize=256)
+def _rx(pattern: str) -> re.Pattern[str]:
+    return re.compile(pattern, re.IGNORECASE)
+
+
+def _alt(words: list[str]) -> str:
+    return "|".join(re.escape(str(w)) for w in sorted(words, key=len, reverse=True))
+
+
+def _local_words(m: _Mapped, cfg: dict[str, Any]) -> None:
+    """Operator, percent and "of" words from rules/harness.yaml → tools.calculator (Khmer): a word becomes a symbol
+    only between two numbers, so a word that merely contains it ("ដកស្រង់") is never read as a sum."""
+    for symbol, words in (cfg.get("operators") or {}).items():
+        if words:
+            m.sub(_rx(rf"(?<=[\d)])[ \t​]*(?:{_alt(words)})[ \t​]*(?=[\d(])"), f" {symbol} ")
+    if cfg.get("percentWords"):
+        m.sub(_rx(rf"(?<=\d)[ \t​]*(?:{_alt(cfg['percentWords'])})"), "%")
+    if cfg.get("ofWords"):
+        m.sub(_rx(rf"(?<=%)[ \t​]*(?:{_alt(cfg['ofWords'])})[ \t​]*(?=\d)"), " of ")
+
+
+_LIST_NUMBER = re.compile(r"\d+(?:\.\d+)?")
+
+
+def _shape(x: re.Match[str], to: str) -> str:
+    """A fixed shape ("20% off 50", "average of 3, 4 and 5") as a plain expression; `list` gives {sum} and {n}."""
+    g = {k: v for k, v in x.groupdict().items() if v is not None}
+    if "list" in g:
+        nums = _LIST_NUMBER.findall(g["list"])
+        g["sum"], g["n"] = "+".join(nums), str(len(nums))
+    return to.format(**g)
+
+
 def find_expressions(text: str, cfg: dict[str, Any]) -> list[Calc]:
     m = _Mapped(text)
+    m.sub(KHMER_DIGIT, lambda x: to_ascii(x.group(0)))  # one character for one: the display keeps Khmer digits
+    _local_words(m, cfg)
     for pat, rep in _WORDS:
         m.sub(pat, rep)
     m.sub(re.compile("÷"), "/")
     m.sub(re.compile(r"\*\*"), "^")
     m.sub(_X_BETWEEN, "*")
     m.sub(_THOUSANDS, "")
+    for s in cfg.get("shapes") or []:
+        m.sub(_rx(str(s["pattern"])), lambda x, to=str(s["to"]): _shape(x, to))
     m.sub(_PERCENT_OF, lambda x: f"({x.group(1)}/100*{x.group(2)})")
     m.sub(_PERCENT, lambda x: f"({x.group(1)}/100)")
     m.sub(_DATES_TIMES, lambda x: " " * len(x.group(0)))
 
     non_space = len(re.sub(r"\s", "", text)) or 1
-    cue = bool(_CUES.search(text))
+    cue = bool(_CUES.search(text)) or any(str(w) in text for w in cfg.get("cues") or [])
     out: list[Calc] = []
     for c in _CANDIDATE.finditer(m.text):
         raw = c.group(0)
@@ -119,7 +162,8 @@ def find_expressions(text: str, cfg: dict[str, Any]) -> list[Calc]:
         a, b = m.origin(start, start + len(expr))
         display = " ".join(text[a:b].split())
         covers = len(re.sub(r"\s", "", text[a:b])) / non_space >= 0.6
-        if not (cue or covers):
+        leads = not text[:a].strip()  # "2+2 and tell me a joke", "7 times 8 in Khmer words": it opens the message
+        if not (cue or covers or leads):
             continue
         result, numeric = evaluate(expr, cfg)
         if result is None:
@@ -336,37 +380,192 @@ def datetime_results(text: str, now: datetime, tz_name: str) -> list[dict[str, s
     return out
 
 
+# ---------------------------------------------------------------- unit conversion (ToolResultDto tool UNIT)
+
+
+@dataclass
+class Unit:
+    symbol: str
+    group: str
+    factor: Fraction
+    offset: Fraction
+
+
+def _phrase(word: str) -> str:
+    """A word list entry as a pattern: spaces match any run of spaces; a Latin word stands alone."""
+    esc = re.escape(word).replace(r"\ ", r"\s+")
+    if has_khmer(word) or not word[0].isalnum():
+        return esc
+    return rf"(?<![\w]){esc}(?![\w])"
+
+
+def _unit_alt(names: list[str]) -> str:
+    """Longest first; a Latin name must not run on into more letters or a slash ("m" in "mph", "km" in "km/h")."""
+    parts = []
+    for n in sorted(names, key=len, reverse=True):
+        esc = re.escape(n).replace(r"\ ", r"\s+")
+        parts.append(esc if has_khmer(n[-1]) else rf"{esc}(?![\w/²³])")
+    return "|".join(parts)
+
+
+_UNIT_CACHE: dict[int, tuple[dict[str, Any], dict[str, Unit], re.Pattern[str], re.Pattern[str]]] = {}
+_NUM = r"(?P<n>[-−]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)"
+_SEP = r"[ \t​]*"
+
+
+def _units(cfg: dict[str, Any]) -> tuple[dict[str, Unit], re.Pattern[str], re.Pattern[str]]:
+    """The unit table and the two shapes, compiled once per rules snapshot (rules/harness.yaml → tools.units)."""
+    hit = _UNIT_CACHE.get(id(cfg))
+    if hit and hit[0] is cfg:
+        return hit[1], hit[2], hit[3]
+    units: dict[str, Unit] = {}
+    for group, table in (cfg.get("groups") or {}).items():
+        for symbol, u in (table or {}).items():
+            unit = Unit(str(symbol), str(group), Fraction(str(u.get("factor", 1))), Fraction(str(u.get("offset", 0))))
+            for name in [str(symbol), *(str(x) for x in u.get("names") or [])]:
+                units.setdefault(" ".join(name.split()).casefold(), unit)
+    alt = _unit_alt(list(units))
+
+    def words(key: str) -> str:
+        return "|".join(_phrase(str(x)) for x in sorted((str(y) for y in cfg.get(key) or []), key=len, reverse=True))
+
+    direct = re.compile(
+        rf"(?<![\w.]){_NUM}{_SEP}(?P<from>{alt}){_SEP}(?:{words('connectors')}){_SEP}(?P<to>{alt})", re.IGNORECASE
+    )
+    how = re.compile(
+        rf"(?:{words('howManyLead')}){_SEP}(?P<to>{alt}){_SEP}(?:(?:{words('howManyJoin')}){_SEP})*"
+        rf"(?:{_NUM}|(?P<one>an?|one)\b){_SEP}(?P<from>{alt})",  # "how many seconds in a day" = in 1 day
+        re.IGNORECASE,
+    )
+    if len(_UNIT_CACHE) > 8:
+        _UNIT_CACHE.clear()
+    _UNIT_CACHE[id(cfg)] = (cfg, units, direct, how)
+    return units, direct, how
+
+
+def convert(n: Fraction, a: Unit, b: Unit) -> Fraction:
+    """Through the base unit: base = n × factor + offset."""
+    return (n * a.factor + a.offset - b.offset) / b.factor
+
+
+def find_conversions(text: str, cfg: dict[str, Any] | None) -> list[dict[str, str]]:
+    """ToolResultDto[] {tool:'UNIT', input:'5 mi', output:'8.04672 km'}: both units known and of one group."""
+    if not cfg or not cfg.get("groups"):
+        return []
+    units, direct, how = _units(cfg)
+    plain = to_ascii(text)  # one character for one
+    digits = int(cfg.get("significantDigits", 6))
+    out: list[dict[str, str]] = []
+    seen: set[tuple[str, str, str]] = set()
+    for m in sorted([*direct.finditer(plain), *how.finditer(plain)], key=lambda x: x.start()):
+        a = units.get(" ".join(m.group("from").split()).casefold())
+        b = units.get(" ".join(m.group("to").split()).casefold())
+        if a is None or b is None or a.group != b.group or a.symbol == b.symbol:
+            continue
+        raw = (m.group("n") or "1").replace(",", "").replace("−", "-")
+        key = (raw, a.symbol, b.symbol)
+        if key in seen:
+            continue
+        seen.add(key)
+        value = convert(Fraction(raw), a, b)
+        out.append({"tool": "UNIT", "input": f"{raw} {a.symbol}", "output": f"{fmt(value, digits)} {b.symbol}"})
+        if len(out) >= int(cfg.get("maxConversions", 3)):
+            break
+    return out
+
+
 def line(t: dict[str, str]) -> str:
     """The TOOL RESULTS line (§7.7)."""
-    return f"{t['input']} = {t['output']}" if t["tool"] == "CALCULATOR" else f"{t['input']}: {t['output']}"
+    if t["tool"] in ("CALCULATOR", "UNIT"):
+        return f"{t['input']} = {t['output']}"
+    return f"{t['input']}: {t['output']}"
 
 
 def run_tools(original: str, model_input: str, intents: list[str], now: datetime, tz_name: str, cfg: dict[str, Any]):
     """P8: ToolResultDto[] for the turn (MATH and DATETIME intents)."""
     results: list[dict[str, str]] = []
     if "MATH" in intents:
-        calcs = find_expressions(model_input, cfg["calculator"])
-        if not calcs and original != model_input:
-            calcs = find_expressions(original, cfg["calculator"])
+        # A Khmer question is read as typed first: the KM → EN pivot loses numbers and operator words.
+        first, second = (original, model_input) if has_khmer(original) else (model_input, original)
+        calcs = find_expressions(first, cfg["calculator"])
+        if not calcs and second != first:
+            calcs = find_expressions(second, cfg["calculator"])
         results += [{"tool": "CALCULATOR", "input": c.display, "output": c.result} for c in calcs]
+        conv = find_conversions(first, cfg.get("units"))
+        if not conv and second != first:
+            conv = find_conversions(second, cfg.get("units"))
+        results += conv
     if "DATETIME" in intents:
         results += datetime_results(model_input, now, tz_name)
     return results
 
 
 def has_math(original: str, model_input: str, cfg: dict[str, Any]) -> bool:
-    return bool(find_expressions(model_input, cfg["calculator"]) or find_expressions(original, cfg["calculator"]))
+    first, second = (original, model_input) if has_khmer(original) else (model_input, original)
+    return bool(
+        find_expressions(first, cfg["calculator"])
+        or find_expressions(second, cfg["calculator"])
+        or find_conversions(first, cfg.get("units"))
+        or find_conversions(second, cfg.get("units"))
+    )
+
+
+def calculation_only(original: str, tools: list[dict[str, Any]], harness: dict[str, Any]) -> bool:
+    """The message is nothing but a calculation the calculator answered: no word is left after removing each
+    expression the user wrote, `web.skip.mathFillerWords` and the calculator's cue and filler words."""
+    calcs = [t for t in tools if t.get("tool") == "CALCULATOR" and re.fullmatch(r"-?\d+(\.\d+)?", str(t.get("output")))]
+    if not calcs:
+        return False
+    rest = original
+    for t in calcs:
+        rest = rest.replace(str(t["input"]), " ")
+    ccfg = harness.get("tools", {}).get("calculator") or {}
+    for w in sorted([*(ccfg.get("cues") or []), *(ccfg.get("fillerWords") or [])], key=len, reverse=True):
+        rest = rest.replace(str(w), " ")  # Khmer is written without spaces between words
+    filler = {str(w).lower() for w in ((harness.get("web") or {}).get("skip") or {}).get("mathFillerWords") or []}
+    return not [w for w in re.findall(r"[^\W\d_]+", rest.lower()) if w not in filler]
+
+
+def khmer_answer(tools: list[dict[str, Any]], template: str) -> str:
+    """The Khmer answer of a calculation-only turn, built by code from the user's own expression and the result
+    (tools.calculator.khmerAnswer): NLLB turned "multiply" into "fill"."""
+    out = []
+    for t in tools:
+        if t.get("tool") == "CALCULATOR" and re.fullmatch(r"-?\d+(\.\d+)?", str(t.get("output"))):
+            result = str(t["output"]).translate(ASCII_TO_KHMER)
+            out.append(template.replace("{input}", str(t["input"])).replace("{result}", result))
+    return "\n\n".join(out)
+
+
+def plain_calculation(text: str) -> str:
+    """A calculation-only answer is one or two plain sentences: heading lines are removed (code is not touched)."""
+    lines, out, fence = text.split("\n"), [], False
+    for ln in lines:
+        if ln.lstrip().startswith(("```", "~~~")):
+            fence = not fence
+        if not fence and re.match(r"\s*#{1,6}\s", ln):
+            continue
+        out.append(ln)
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(out)).strip()
+
+
+def _checked_number(t: dict[str, Any]) -> str | None:
+    """The number F12 looks for: a numeric CALCULATOR output, or the number part of a UNIT output ("8.04672 km")."""
+    out = str(t.get("output") or "")
+    if t.get("tool") == "UNIT":
+        out = out.split(" ", 1)[0]
+    elif t.get("tool") != "CALCULATOR":
+        return None
+    return out if re.fullmatch(r"-?\d+(\.\d+)?", out) else None
 
 
 def enforce_calculator(text: str, tools: list[dict[str, Any]]) -> str:
-    """F12: append the exact result when the answer does not contain it."""
-    plain = re.sub(r"(?<=\d)[,  ](?=\d{3}\b)", "", text)
+    """F12: append the exact result when the answer does not contain it (Khmer digits count as digits)."""
+    plain = re.sub(r"(?<=\d)[,  ](?=\d{3}\b)", "", to_ascii(text))
     missing = [
         t
         for t in tools
-        if t.get("tool") == "CALCULATOR"
-        and re.fullmatch(r"-?\d+(\.\d+)?", str(t.get("output")))
-        and not re.search(rf"(?<![\d.]){re.escape(str(t['output']))}(?![\d])", plain)
+        if (num := _checked_number(t)) is not None and not re.search(rf"(?<![\d.]){re.escape(num)}(?![\d])", plain)
     ]
     for t in missing:
         text = f"{text.rstrip()}\n\n**Exact result:** {t['input']} = {t['output']}"

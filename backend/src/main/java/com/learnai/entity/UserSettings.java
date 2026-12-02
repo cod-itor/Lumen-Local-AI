@@ -93,6 +93,14 @@ public class UserSettings {
     @Builder.Default
     private boolean showSpeedStats = true;
 
+    /** Custom instructions, "About me" (≤ 1500 characters). Untrusted user text: never logged. */
+    @Column(name = "about_me", columnDefinition = "text")
+    private String aboutMe;
+
+    /** Custom instructions, "How to answer" (≤ 1500 characters). Untrusted user text: never logged. */
+    @Column(name = "how_to_answer", columnDefinition = "text")
+    private String howToAnswer;
+
     @UpdateTimestamp
     @Column(name = "updated_at", nullable = false)
     private Instant updatedAt;

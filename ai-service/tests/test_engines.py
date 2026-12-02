@@ -438,7 +438,9 @@ async def test_prepare_asks_wikipedia_for_what_questions_and_records_the_engines
         return await fake(query, safesearch, r)
 
     monkeypatch.setattr(evidence, "search_results", search)
-    ctx = (await _events(_req("What is photosynthesis?")))[-1][1]["context"]
+    ctx = (await _events({**_req("What is photosynthesis?"), "disabledRules": ["quality.smart_search"]}))[-1][1][
+        "context"
+    ]
     assert seen == [True] and ctx["webEngines"] == [{"engine": "yandex", "results": 3}]
     ctx = (await _events(_req("What is the weather in Phnom Penh today?")))[-1][1]["context"]
     assert seen == [True, False] and ctx["webEngines"] == [{"engine": "yandex", "results": 3}]

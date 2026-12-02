@@ -32,3 +32,22 @@ def _fresh_search_state():
     yield
     engines.reset()
     evidence._SEARCH_CACHE.clear()
+
+
+@pytest.fixture(autouse=True)
+def _host_models_quiet(monkeypatch):
+    """No test asks the real Ollama about a model (loaded, /api/show); the model list cache starts empty."""
+    from app.models import host_models
+
+    host_models.reset()
+
+    async def in_memory(model: str) -> bool:
+        return True
+
+    async def unknown(model: str) -> None:
+        return None
+
+    monkeypatch.setattr(host_models, "loaded", in_memory)
+    monkeypatch.setattr(host_models, "_show", unknown)
+    yield
+    host_models.reset()

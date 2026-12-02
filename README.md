@@ -20,13 +20,42 @@ macOS on Apple Silicon (built and tested on an M1 Pro with 16 GB), about 15 GB o
 [Docker Desktop](https://www.docker.com/products/docker-desktop/), [Ollama](https://ollama.com/download),
 JDK 21+ (`brew install --cask temurin@21`), [uv](https://docs.astral.sh/uv/) (`brew install uv`) and Node 20+.
 
+## Install with one line
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/cod-itor/Lumen-Local-AI/main/install.sh | sh
+```
+
+It clones Lumen into `~/lumen` (`LUMEN_HOME` changes it) and adds the command `lumen` to `~/.local/bin` (it shows
+the line to put that folder on your PATH for zsh, bash and fish, and offers to add it). It never uses sudo and
+never deletes anything; it needs git and works on macOS and Linux (Windows through WSL). Then:
+
+```bash
+lumen            # start Lumen; the first time it runs setup first
+lumen setup      # choose features again, install what is missing
+lumen check      # only check (setup's and start's checks; changes nothing)
+lumen stop | status | update | logs [part] | where | uninstall | version | help
+```
+
+`lumen update` refuses while you have local changes and says when `lumen setup` is needed afterwards. `lumen
+uninstall` removes only the command unless you confirm more; it never removes Docker's data or Ollama models (it
+prints those commands for you). The one-line install works only once `install.sh` is on GitHub `main` and only while
+the repository is public; otherwise clone the repository and use `./setup.sh` / `./start.sh` as below
+(`scripts/lumen` works from a clone too).
+
 ## Set up and run
 
 ```bash
 ./setup.sh --check    # only check this computer: tools, memory, disk, ports (changes nothing)
 ./setup.sh            # checks, asks which features you want, then installs only those
 ./start.sh            # starts everything and opens http://localhost:3000 — Ctrl+C stops it (logs in logs/)
+./start.sh --check    # only check whether Lumen can start now, and what start would rebuild
 ```
+
+On a computer where setup has never run, `./start.sh` (and `lumen`) runs setup first: it prints "Lumen has not
+been set up on this computer yet, starting setup", runs the normal setup and then starts with what was chosen.
+Without a terminal (a script, a pipe, CI) it asks nothing, says setup is needed and exits with an error;
+`--no-setup` turns this off, and `--check`, `--status` and `--stop` never run setup.
 
 **setup.sh** checks the computer first and names every problem with a code (`LUMEN-…`), why it matters and what
 to do. Missing tools can be installed with Homebrew (`--install-tools`, or it asks). It then lets you pick a preset
@@ -36,9 +65,9 @@ second run only does what is missing, and a feature you turn off keeps its files
 questions), `--features chat,documents,web,voice-en`, `--images` (FLUX.2 klein 4B, ~6 GB), `--no-start`,
 `--help` for the rest. Step logs are in `.lumen/logs/`.
 
-**start.sh** never downloads anything. It opens Docker Desktop and Ollama when they are closed, starts only the
+**start.sh** never downloads anything (apart from running setup on a first run). It opens Docker Desktop and Ollama when they are closed, starts only the
 parts the saved choice needs (on 127.0.0.1), rebuilds the website or backend when the code is newer than the
-build, and then keeps watching: a part that stops, Docker or Ollama going away, or low memory is reported in the
+build (when a rebuild fails it starts the previous build and names the error and its log), and then keeps watching: a part that stops, Docker or Ollama going away, or low memory is reported in the
 same window. Ctrl+C stops only what this start started (containers keep their data; Docker Desktop and an Ollama
 app that was already open are left running). From another terminal: `./start.sh --status`, `./start.sh --stop`.
 `--no-open` skips opening the browser; `LUMEN_BACKEND_MEMORY=2g ./start.sh` gives the backend more memory.
@@ -90,7 +119,7 @@ cd frontend && npx tsc --noEmit && npx eslint src && npx next build
 cd ai-service && uv run python scripts/validate_rules.py                       # rules/ checks
 cd ai-service && uv run python scripts/run_evals.py --mode QUICK|FULL           # Model Test on the host model
 cd ai-service && uv run python scripts/calibrate.py --retrieval --support --tokens   # threshold calibration
-bash scripts/tests/run-tests.sh [start]                                         # setup.sh / start.sh with fake tools
+bash scripts/tests/run-tests.sh [start|install]                                 # setup.sh, start.sh, install.sh, lumen with fake tools
 ```
 
 Change anything in `rules/` → run the Model Test and note the score in `CLAUDE.md` → Decisions.

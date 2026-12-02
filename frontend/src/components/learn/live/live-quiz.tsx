@@ -5,7 +5,8 @@ import { AnimatePresence, motion } from "motion/react";
 import { useState } from "react";
 import { Icon } from "@/components/icon";
 import { useMessages, useTranslate } from "@/i18n/provider";
-import { api, ApiError } from "@/lib/api";
+import { api } from "@/lib/api";
+import { useErrorText } from "@/lib/error-text";
 import { cn } from "@/lib/utils";
 import type { QuizDto, QuizResultDto } from "@/types/api";
 import { DUR, EASE } from "@/lib/motion";
@@ -22,6 +23,7 @@ export function LiveQuiz({
   onRetake: () => void;
 }) {
   const m = useMessages().app.learn;
+  const errText = useErrorText();
   const live = m.live;
   const t = useTranslate();
   const [index, setIndex] = useState(0);
@@ -41,7 +43,7 @@ export function LiveQuiz({
       setResult(r);
       onSubmitted(r);
     } catch (e) {
-      setError(e instanceof ApiError ? e.message : live.failed);
+      setError(errText(e));
     } finally {
       setSending(false);
     }

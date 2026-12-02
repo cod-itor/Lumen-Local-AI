@@ -4,7 +4,7 @@ import { memo, useEffect, useRef, type RefObject } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { tidyCitations } from "@/lib/citations";
-import { CodeBlock } from "./assistant-answer";
+import { AnswerCode, AnswerTable } from "./answer-blocks";
 
 /**
  * Assistant Markdown (FRONTEND.md §6.1): GFM, no raw HTML, no images; links open in a new tab without referrer.
@@ -33,20 +33,17 @@ const components: Components = {
       {children}
     </a>
   ),
-  table: ({ children }) => (
-    <div className="w-full overflow-x-auto">
-      <table className="w-full border-collapse text-[14px] leading-[22px]">{children}</table>
-    </div>
-  ),
-  th: ({ children }) => <th className="border-b border-border px-2 py-1 text-left font-semibold">{children}</th>,
-  td: ({ children }) => <td className="border-b border-border/60 px-2 py-1 align-top">{children}</td>,
+  table: ({ children }) => <AnswerTable>{children}</AnswerTable>,
+  // A minimum cell width: at a narrow width the table scrolls in its box instead of squeezing words letter by letter.
+  th: ({ children }) => <th className="min-w-[7rem] border-b border-border px-3 py-1.5 text-left font-semibold">{children}</th>,
+  td: ({ children }) => <td className="min-w-[7rem] border-b border-border/60 px-3 py-1.5 align-top">{children}</td>,
   hr: () => <hr className="border-border" />,
   img: () => null,
   pre: ({ children }) => <>{children}</>,
   code: ({ className, children }) => {
     const text = String(children ?? "");
     const lang = /language-([\w-]+)/.exec(className ?? "")?.[1];
-    if (lang || text.includes("\n")) return <CodeBlock label={lang ?? "code"} code={text.replace(/\n$/, "")} />;
+    if (lang || text.includes("\n")) return <AnswerCode lang={lang} code={text.replace(/\n$/, "")} />;
     return <code className="rounded-[5px] bg-foreground/7 px-[5px] py-px font-mono text-[13.5px]">{children}</code>;
   },
 };

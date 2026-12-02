@@ -22,7 +22,7 @@ export type ModelStatus = {
   detail: string;
 };
 
-export type AppSection = "chat" | "documents" | "image" | "learn";
+export type AppSection = "chat" | "documents" | "image" | "learn" | "pages";
 
 export type ChatSummary = {
   id: string;

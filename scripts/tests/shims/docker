@@ -11,7 +11,7 @@ case $1 in
   context) echo default; exit 0 ;;
   image) up || exit 1; [ -f "$S/img.$(printf '%s' "$3" | tr '/:' '__')" ]; exit ;;
   volume) exit 1 ;;
-  inspect) up || exit 1; case "$*" in *Health*) echo healthy ;; *working_dir*) cat "$S/second-copy" 2>/dev/null ;; esac; exit 0 ;;
+  inspect) up || exit 1; case "$*" in *Health*) echo healthy ;; *StartedAt*) cat "$S/searxng-started" 2>/dev/null ;; *working_dir*) cat "$S/second-copy" 2>/dev/null ;; esac; exit 0 ;;
   port) exit 1 ;;
   compose)
     shift

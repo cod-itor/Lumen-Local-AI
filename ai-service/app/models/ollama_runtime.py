@@ -17,6 +17,7 @@ from app.harness import switches
 from app.harness.budget import est_tokens
 from app.harness.loops import LoopWatcher
 from app.harness.reasoning import StreamReasoningFilter
+from app.models import host_models
 from app.state import rules
 
 log = logging.getLogger("lumen.ollama")
@@ -168,6 +169,8 @@ async def generate(req: dict[str, Any]) -> AsyncIterator[Event]:
             # tokens and the user waits for nothing, so it is switched off like for the known families.
             kwargs["think"] = False
         fmt = req.get("outputSchema") if profile.get("jsonSchema") else None
+        if not await host_models.loaded(req["target"]["model"]):  # the owner switched models: loading takes a while
+            yield "status", {"stage": "LOADING_MODEL", "detail": req["target"]["model"]}
         stream = await client().chat(
             model=req["target"]["model"],
             messages=req["messages"],
@@ -215,9 +218,8 @@ async def generate(req: dict[str, Any]) -> AsyncIterator[Event]:
     except ResponseError as e:
         log.warning("Ollama error: %s", e)
         if e.status_code == 404:  # Ollama does not have this model
-            from app import features
-
-            yield "error", features.refusal("hostChat")  # notInstalled: Ollama answered, without this model
+            body = host_models.not_installed(req["target"]["model"])  # Ollama answered, without this model
+            yield "error", {"code": body.code, "message": body.message, **body.extra}
             return
         retry = e.status_code >= 500 if e.status_code else True
         yield "error", {"code": "MODEL_ERROR", "message": "The host model failed to answer.", "retryable": retry}

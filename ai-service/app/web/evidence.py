@@ -21,6 +21,7 @@ from app.guard.markdown_policy import norm_url
 from app.guard.url_safety import check_static, safe_get
 from app.models.embeddings import doc_text, dot, embed, query_text
 from app.rules.models import Rules
+from app.web.redirects import unwrap
 
 log = logging.getLogger(__name__)
 _EMBED_CODES = ("FEATURE_UNAVAILABLE", "EMBED_FAILED")  # page failures that are not about the page
@@ -49,6 +50,8 @@ class WebEvidence:
     skipped_injection: int = 0
     pages: int = 0
     snippets: int = 0  # sources built from a search result's snippet
+    skipped_foreign: int = 0  # chunks with too little English or Khmer left (language.foreign)
+    skipped_snippets: int = 0  # snippet chunks of pages not read, left out because enough pages were read
 
 
 _SENTENCE = re.compile(r"(?<=[.?!។])\s+|\n+")
@@ -157,7 +160,40 @@ def resolve(topic: str, text: str, r: Rules) -> str:
         last = max((i for i, t in enumerate(t_tok[:-1]) if t.casefold() in preps), default=None)
         if last is not None:
             return " ".join(t_tok[: last + 1] + n_tok)
+        # no preposition ("how many people does Cambodia have" + "what about Thailand"): a name replaces the
+        # question's last name, never sits next to it
+        new = _content(r, n_tok)
+        drop = _words(r, "dropWords")
+        names = [i for i, t in enumerate(t_tok) if i > 0 and t[:1].isupper() and t.casefold() not in drop]
+        if names and new and all(t[:1].isupper() for t in new):
+            end = names[-1]
+            start = end
+            while start - 1 in names:
+                start -= 1
+            return " ".join(t_tok[:start] + new + t_tok[end + 1 :])
     return " ".join(t_tok + n_tok)
+
+
+def strip_frames(text: str, r: Rules) -> str:
+    """'true or false: …', '… like im 10', 'eli5 …': framing words that are not the topic (web.query.framePatterns)."""
+    for p in r.patterns.get("web.query.frame", []):
+        text = p.sub(" ", text)
+    return re.sub(r"\s+", " ", text).strip(" ,:;-–")
+
+
+def khmer_follow_up(original: str, pivot: str, r: Rules) -> str | None:
+    """'ចុះប្រទេសថៃវិញ' ("and Thailand?") becomes 'what about Thailand': NLLB turns it into "Go to Thailand.", which
+    no longer reads as a follow-up. The new thing is a known name (language.khmerNames), else the pivot's capitalised
+    words after the first. None when neither is there."""
+    if not any(p.search(original) for p in r.patterns.get("web.query.ellipsis", [])):
+        return None
+    from app.harness import khmer_names
+
+    found = [forms[0] for _, forms in khmer_names.names(original, r) if forms]
+    if not found:
+        toks = _tokens(pivot)
+        found = [t for t in toks[1:] if t[:1].isupper() and t.casefold() not in _words(r, "dropWords")]
+    return f"what about {' '.join(dict.fromkeys(found))}" if found else None
 
 
 def _clean(text: str, r: Rules) -> str:
@@ -179,13 +215,21 @@ def build_query(message: str, topic: str | None, r: Rules, *, follow_up: bool = 
     follow-up ("tell me more", "check the web") searches the topic; a message that cannot stand alone is resolved
     against it; any other message is searched on its own."""
     if follow_up and topic:
-        return _clean(_question_part(topic, r)[0], r)
+        return _clean(_question_part(strip_frames(topic, r), r)[0], r)
+    message = strip_frames(message, r) or message
     part, earlier = _question_part(message, r)
     if needs_context(part, r) and (
         earlier or topic
     ):  # "What is Angkor Wat? Also, who built it?" uses its own first part
-        return _clean(resolve(earlier or _question_part(topic or "", r)[0], part, r), r)
-    return _clean(part, r) or _clean(message, r)
+        return _clean(resolve(earlier or _question_part(strip_frames(topic or "", r), r)[0], part, r), r)
+    q = _clean(part, r) or _clean(message, r)
+    # sanity gate: a query that kept too few of the message's own words is built from the whole message
+    have = {t.casefold() for t in _content(r, _tokens(_light(message, r)))}
+    kept = {t.casefold() for t in _content(r, _tokens(q))} & have
+    share = float(r.harness["web"]["query"].get("minKeptShare", 0.5))
+    if have and len(kept) < share * len(have):
+        q = _clean(message, r) or q
+    return q
 
 
 def simpler_query(query: str, r: Rules) -> str | None:
@@ -475,7 +519,20 @@ def _cache_get(key: tuple[Any, ...], now: float, ttl: float, fail_ttl: float) ->
         if now - t < fail_ttl:
             raise ServiceError(value.code, value.message, value.status, {**value.extra, "cached": True})
         return None
-    return [dict(x) for x in value] if now - t < ttl else None
+    if now - t >= ttl:
+        return None
+    return _unwrapped([dict(x) for x in value])
+
+
+def _unwrapped(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Cached results stored before redirect links were unwrapped: unwrapped now, a result whose target cannot be read
+    (an old Brave snippet-only row) dropped."""
+    out = []
+    for x in rows:
+        real = unwrap(str(x.get("url") or ""))
+        if real and not x.get("snippetOnly"):
+            out.append({**x, "url": real})
+    return out
 
 
 def _transient(e: ServiceError, r: Rules) -> bool:
@@ -710,7 +767,7 @@ def pick_pages(
     """Step 3: the results that will be read, in order (block-list sites dropped, ordered by rank + trust
     (+ freshness for a current-info question), allowed, no duplicates, per-domain cap, page cap). For a current-info
     question, pages dated staleDays or more ago are dropped while a newer dated page is there."""
-    from app.web.trust import drop_stale, order_results
+    from app.web.trust import drop_low, drop_stale, order_results
 
     w = r.harness["web"]
     picked: list[dict[str, Any]] = []
@@ -718,8 +775,14 @@ def pick_pages(
     seen: set[str] = set()
     if current:
         results = drop_stale(results, today, r)
+    # video, social and trip-listing pages are not read while better pages are there (web.trust.dropLowWhenOthers)
+    results = drop_low(results, lambda x: unwrap(str(x.get("url") or "")), r)
     for res in order_results(results, r, current=current, today=today):
-        url = res["url"]
+        url = unwrap(str(res.get("url") or ""))  # an engine redirect never becomes a source (app/web/redirects.py)
+        if not url:
+            continue
+        if url != res["url"]:
+            res = {**res, "url": url}
         key = page_key(url)
         if not key or key in seen or not _allowed(url, r):
             continue
@@ -801,6 +864,7 @@ async def gather(
     ev.snippets = sum(1 for p in pages for c in p if c.snippet and not c.injection_suspected)
     if not any(pages):
         return ev
+    from app.harness import foreign
     from app.web import trust
 
     (qv,) = await embed([query_text(query)])
@@ -815,7 +879,21 @@ async def gather(
         # rules panel: protect.prompt_injection off keeps flagged chunks
         keep = [c for c in chunks if not (drop_flagged and c.injection_suspected)]
         ev.skipped_injection += len(chunks) - len(keep)
+        usable = []
+        for c in keep:  # a third language (a Spanish page about a Cambodian monument): its sentences never reach
+            text = foreign.usable(c.text, r)  # the prompt; a chunk with too little left is dropped
+            if text is None:
+                ev.skipped_foreign += 1
+                continue
+            c.text = text
+            usable.append(c)
+        keep = usable
         ranked += sorted(keep, key=lambda c: c.rank, reverse=True)[: int(w["maxChunksPerPage"])]
+    read = [c for c in ranked if not c.snippet]
+    if len({c.url for c in read}) >= int(w.get("snippetsOnlyWhenReadBelow", 10**6)):
+        ev.skipped_snippets = sum(1 for c in ranked if c.snippet)
+        ranked = read  # enough pages were read: a page that was not read is neither evidence nor a listed source
+    ranked = trust.drop_low(ranked, lambda c: c.url, r)  # never a LOW chunk while enough others are there
     ev.chunks = sorted(ranked, key=lambda c: c.rank, reverse=True)[: int(w["maxChunks"])]
     return ev
 

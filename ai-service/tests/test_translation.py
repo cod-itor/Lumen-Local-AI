@@ -37,4 +37,6 @@ async def test_no_translator_returns_none(monkeypatch):
         return None
 
     monkeypatch.setattr(translator, "translate_sentences", none)
-    assert await translator.translate_markdown("Hello.", "EN", "KM") is None
+    assert await translator.translate_markdown("Plants make sugar.", "EN", "KM") is None
+    # an everyday phrase needs no translator (language.phrases)
+    assert await translator.translate_markdown("Hello.", "EN", "KM") == "សួស្តី។"

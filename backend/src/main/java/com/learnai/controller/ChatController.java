@@ -23,6 +23,9 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
+import com.learnai.dto.response.ChatSearchHitDto;
+import com.learnai.ratelimit.RateLimit;
+
 import java.util.UUID;
 
 @RestController
@@ -40,6 +43,16 @@ public class ChatController {
                                       @RequestParam(defaultValue = "0") int page,
                                       @RequestParam(defaultValue = "20") int size) {
         return chats.list(user.id(), tab, q, projectId, page, size);
+    }
+
+    @GetMapping("/search")
+    @RateLimit("chats.search")
+    public PageResponse<ChatSearchHitDto> search(@AuthenticationPrincipal CurrentUser user,
+                                                 @RequestParam String q,
+                                                 @RequestParam(required = false) Tab tab,
+                                                 @RequestParam(defaultValue = "0") int page,
+                                                 @RequestParam(defaultValue = "20") int size) {
+        return chats.search(user.id(), tab, q, page, size);
     }
 
     @PostMapping

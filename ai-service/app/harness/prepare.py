@@ -95,6 +95,32 @@ def _eval_request(req: dict[str, Any]) -> tuple[Any, dict[str, Any]]:
     return case, inner
 
 
+def _rewrite_of_translation(original: str, previous_user: str | None, about_answer: bool, r: Any) -> str | None:
+    """A rewrite chip ("make it shorter") acts on the answer above it. When that answer is the code translation of
+    the one before ("in khmer" / "in English" was the previous message) and this message names no language itself,
+    the reply is in that language: the model rewrites the English original and finalize translates it. A new question
+    still follows the person's own message."""
+    if not about_answer or not previous_user:
+        return None
+    if any(
+        p.search(original)
+        for key in ("router.answerInEnglishPatterns", "router.answerInKhmerPatterns")
+        for p in r.patterns.get(key, [])
+    ):
+        return None
+    from app.harness import translate_answer
+
+    return translate_answer.target(previous_user, r)
+
+
+def _with_id(ids: list[str], must: str | None, cap: int) -> list[str]:
+    """The first `cap` ids, the `must` id kept (it replaces the last when it would fall outside the cap)."""
+    out = ids[:cap]
+    if must and must not in out and out:
+        out[-1] = must
+    return out
+
+
 async def prepare(req: dict[str, Any]) -> AsyncIterator[Event]:
     r = rules()
     task = req["task"]
@@ -102,6 +128,14 @@ async def prepare(req: dict[str, Any]) -> AsyncIterator[Event]:
     if task == "EVAL_CASE":
         eval_case, req = _eval_request(req)
         task = req["task"]
+    from app.rules.models import PAGE_TASKS
+
+    if task in PAGE_TASKS:  # docs/API_CONTRACT.md §6.13: their own prompt, checks and context (app/harness/pages.py)
+        from app.harness import pages
+
+        async for ev in pages.prepare(req, eval_case, r):
+            yield ev
+        return
     if task != "MESSAGE":
         async for ev in _prepare_structured(req, eval_case):
             yield ev
@@ -167,31 +201,308 @@ async def prepare(req: dict[str, Any]) -> AsyncIterator[Event]:
     input_guard = {**decision.summary(), "disclaimers": decision.disclaimers}
     question = model_input  # what the model is asked (a follow-up gets its topic, rules/harness.yaml → router)
     topic_q: str | None = None
+    khmer_follow: str | None = None  # a Khmer "and X?" read as "what about X" (feature 15)
+    translate_other: str | None = None  # "translate to french: …": the model translates, with a note
+    page_web = False  # "add more from the web in there" about a page: a cited chat answer and a fixed line
+    follow_query: str | None = None  # the search words of a message that continues the topic (chatState)
+    connected = False  # the message has no subject of its own and continues the topic
+    cont_question = False  # "how old is he", "and germany?": the model question carries the topic too
+    returns_to = False  # "back to java, who created it?": an earlier topic by name, a new chain
+    ask_topic = False  # "tell me more" with nothing to continue: a fixed question back
+    from app.harness import chat_state
+
+    about_answer = False  # the message rewrites or continues the earlier answer (app/harness/previous_answer.py)
     if task == "MESSAGE" and eval_case is None:
-        from app.harness.followup import is_follow_up, strip_language_request, topic, turn_output_language
+        from app.harness.followup import (
+            is_follow_up,
+            points_back,
+            strip_language_request,
+            topic,
+            turn_output_language,
+        )
 
         if "quality.follow_up_context" not in sw:
             topic_q = topic(req.get("history") or [], req.get("previousUserMessage"), r)
         pure_follow_up = bool(topic_q) and (is_follow_up(original, r) or is_follow_up(model_input, r))
-        output_language = turn_output_language(
-            original, input_language, output_language, r, topic_q if pure_follow_up else None
+        # a rewrite of the earlier answer ("make it shorter", "as a table") keeps the language of that chat, like a
+        # follow-up does; its own words stay the question (feature 05: the chips send English phrases)
+        from app.harness import rewrite_check as _rw
+        from app.web.evidence import continues as _continues
+
+        # Connected by default (rules/harness.yaml → chatState): a message with no subject of its own continues the
+        # topic ("add more information in there", "why?", "another example"); "add more from the web in there" about a
+        # page searches the page's topic. A rewrite, a challenge or "and germany?" keep their own handling.
+        page_web = "quality.follow_up_context" not in sw and chat_state.page_web_request(
+            original, model_input, req, topic_q, r
         )
+        if page_web and not topic_q:
+            topic_q = str((chat_state.page_of(req, None, r) or {}).get("title") or "").strip() or None
+        if (
+            topic_q
+            and not pure_follow_up
+            and "quality.follow_up_context" not in sw
+            and not points_back(original, r)
+            and not _rw.format_only(original, r)
+            and not _rw.format_only(model_input, r)
+            and not _continues(model_input, r)
+            and (page_web or chat_state.continues_topic(original, model_input, r))
+        ):
+            pure_follow_up = True
+            connected = True
+        ask_topic = (
+            not topic_q and "quality.follow_up_context" not in sw and chat_state.needs_topic(original, model_input, r)
+        )
+
+        about_answer = pure_follow_up or (
+            bool(topic_q)
+            and (points_back(original, r) or _rw.format_only(original, r) or _rw.format_only(model_input, r))
+        )
+        output_language = turn_output_language(
+            original, input_language, output_language, r, topic_q if about_answer else None
+        )
+        rewrite_lang = _rewrite_of_translation(original, req.get("previousUserMessage"), about_answer, r)
+        if rewrite_lang:  # "make it shorter" right after "in khmer": the reply stays in Khmer (live 2026-12-02)
+            output_language = rewrite_lang
         if topic_q and detect_language(topic_q, r.harness) in ("KM", "MIXED") and not khmer_native:
             from app.models.translator import translate_markdown
 
             topic_q = normalize(await translate_markdown(topic_q, "KM", "EN") or topic_q, r.guardrails)
+        if connected and topic_q:  # after the topic's own pivot: the search words are English
+            follow_query = chat_state.follow_up_query(topic_q, original, model_input, r)
         if output_language != "EN" and not khmer_native:  # the app translates; the model must write English
-            question = strip_language_request(question, r) or question
+            # "in khmer" alone strips to nothing: the topic alone is the question below (owner 2026-12-02: the old
+            # `or question` put "in khmer" back and llama3.2 wrote Khmer itself)
+            question = (
+                strip_language_request(question, r)
+                if pure_follow_up and topic_q
+                else (strip_language_request(question, r) or question)
+            )
         if pure_follow_up and topic_q:
             # `question` (not the raw input): "answer in khmer" was stripped above, and passing it on told a model
             # that cannot write Khmer to write Khmer. When nothing is left the topic alone is the question.
             question = f"{topic_q}\n\n(Follow-up from the user: {question})" if question.strip() else topic_q
+        elif topic_q and input_language in ("KM", "MIXED") and not khmer_native:
+            # "ចុះប្រទេសថៃវិញ" ("and Thailand?"): NLLB writes "Go to Thailand.", so the follow-up is read from the
+            # Khmer text (feature 15); the model gets the earlier question with the new thing, and so does the search
+            from app.web.evidence import khmer_follow_up
+
+            khmer_follow = khmer_follow_up(original, model_input, r)
+            if khmer_follow:
+                question = f"{topic_q}\n\n(Follow-up from the user: {khmer_follow})"
+        if topic_q and not khmer_follow and not pure_follow_up and "quality.follow_up_context" not in sw:
+            from app.harness.followup import all_real, names_earlier
+
+            hist_now = req.get("history") or []
+            real_now = all_real(hist_now, r)
+            returns_to = _continues(model_input, r) and names_earlier(model_input, real_now[:-1], topic_q, r)
+            if (
+                not returns_to and _continues(model_input, r) and not points_back(original, r) and not about_answer
+            ):  # "how old is he": the model is asked with the topic too (the search resolves it as before)
+                question = f"{topic_q}\n\n(Follow-up from the user: {question})"
+                cont_question = True
+    # A new question with its own subject (no follow-up, no rewrite, nothing it continues): the earlier topic's
+    # answers are not sent along (budgets.historyStandAloneMaxMessages; owner 2026-12-02: Java in "what is python")
+    stand_alone = False
+    if topic_q and not about_answer and not khmer_follow:
+        from app.web.evidence import needs_context
+
+        stand_alone = not needs_context(model_input, r) or returns_to
     from app.harness import answer_format
 
     wanted_format = {} if "quality.answer_format" in sw else answer_format.detect(model_input, r)  # §9.4
+    if not wanted_format and task == "MESSAGE" and eval_case is None and "quality.answer_format" not in sw:
+        small = answer_format.small_talk(original, model_input, r)  # "hi", "tell me a joke", "i'm bored": short, plain
+        if small:
+            wanted_format = small
+        else:  # "study at night or morning?": balanced, no preference of its own, no headings while short
+            wanted_format = answer_format.advice(original, model_input, r)
     answer_lang = answer_language(task, output_language, profile)
     if eval_case is not None and eval_case.raw.get("answerLanguage"):
         answer_lang = "Khmer" if eval_case.raw["answerLanguage"] == "KM_NATIVE" else "English"
+
+    # Pages (§6.13 "Chat link"): a document request opens a page instead of a chat answer. After the input guard (a
+    # blocked request never opens one) and before routing. `pages` absent from the request means NEVER.
+    page_wanted = False
+    if decision.action not in ("BLOCK", "SUPPORT"):
+        from app.harness import pages
+
+        def page_context(mode_task: str) -> dict[str, Any]:
+            return {
+                "pipeline": None,
+                "inputLanguage": input_language,
+                "outputLanguage": output_language,
+                "answerLanguage": answer_lang,
+                "modelInput": model_input,
+                "sources": [],
+                "tools": [],
+                "routing": {"intents": [], "notes": [], "suggestions": []},
+                "inputGuard": input_guard,
+                "params": None,
+                "outputSchemaId": None,
+                "promptHash": None,
+                "rulesVersion": r.version,
+                "mode": r.mode_for(mode_task).tag,
+                "translationMissing": translation_missing,
+                **sw.report(),
+                "metrics": {
+                    "estimatedPromptTokens": None,
+                    "topSim": None,
+                    "chunksUsed": 0,
+                    "abstainedBeforeModel": True,
+                },
+            }
+
+        open_page = pages.edit_target(req, sw, eval_case=eval_case is not None)
+        if (
+            open_page is not None and not page_web
+        ):  # mode EDIT: an instruction for the open page (app/harness/page_instruct.py)
+            from app.harness import page_instruct
+
+            page_lang = detect_language(str(open_page.get("markdown") or "")[:2000], r.harness)
+            outcome = page_instruct.classify(original, model_input, open_page, page_lang, r)
+            if outcome is not None:
+                yield (
+                    "page",
+                    page_instruct.page_event(
+                        outcome,
+                        open_page=open_page,
+                        output_language=output_language,
+                        context=page_context("PAGE_EDIT"),
+                        guard_events=decision.events,
+                        r=r,
+                    ),
+                )
+                return
+        if task == "MESSAGE" and eval_case is None:
+            # "who made you", "are you ChatGPT", "what can you do": a fixed answer by code (app/harness/identity.py)
+            from app.harness import identity
+
+            who = identity.kind(original, model_input, r)
+            if who:
+                ctx = page_context("PAGE_OUTLINE")
+                ctx["mode"] = r.mode_for(task, "CHAT").tag
+                yield (
+                    "answer",
+                    identity.event(who, provider, dict(feats.flags), output_language, ctx, decision.events, r),
+                )
+                return
+        if task == "MESSAGE" and eval_case is None and "quality.language_pivot" not in sw:
+            # "translate to khmer: <text>": Khmer ↔ English by NLLB in code, no model call; another language goes to
+            # the model with a note that quality is limited (app/harness/translate_answer.py)
+            from app.harness import translate_answer
+
+            asked = translate_answer.text_request(original, r)
+            if asked and asked[0] in ("KM", "EN") and not (asked[0] == "KM" and khmer_native):
+                ctx = page_context("PAGE_OUTLINE")
+                ctx["mode"] = r.mode_for(task, "CHAT").tag
+                ev = await translate_answer.text_event(asked[0], asked[1], ctx, decision.events, r)
+                if ev:
+                    yield "answer", ev
+                    return
+            elif asked and asked[0] not in ("KM", "EN"):
+                translate_other = asked[0]
+        earlier_text = verify.earlier_answer(req.get("history") or []) if task == "MESSAGE" else None
+        if task == "MESSAGE" and eval_case is None and earlier_text and "quality.follow_up_context" not in sw:
+            # "in khmer" / "in English" right after an answer: the earlier answer translated by code, no model call
+            from app.harness import translate_answer
+
+            want = translate_answer.target(original, r)
+            if want and not (want == "KM" and khmer_native):
+                ctx = page_context("PAGE_OUTLINE")
+                ctx["mode"] = r.mode_for(task, "CHAT").tag
+                ctx["outputLanguage"] = want
+                yield "answer", await translate_answer.event(want, earlier_text, req, ctx, decision.events, r)
+                return
+        if (
+            task == "MESSAGE"
+            and eval_case is None
+            and pages.wants_page(req, sw, eval_case=False)
+            and (req.get("pages") or {}).get("canCreate")
+        ):
+            # the reply to "What should the document be about?" is the topic: the page starts (owner 2026-12-02:
+            # "spring boot application" was answered in the chat). Read from the history, so it holds for the next
+            # message only; a cancel, a question or a long message is a normal message again.
+            asked = chat_state.answers_ask_about(original, model_input, req, r)
+            if asked:
+                users = [str(m.get("content") or "") for m in req.get("history") or [] if m.get("role") == "user"]
+                earlier = pages.decide(users[-1], users[-1], r) if users else None
+                kind = earlier.kind if earlier is not None and earlier.kind not in (None, "OTHER") else "REPORT"
+                topic_text = model_input if input_language in ("KM", "MIXED") and model_input else asked
+                yield (
+                    "page",
+                    pages.page_event(
+                        intent=pages.Intent(True, "ASK_ABOUT_REPLY", kind=kind, topic=topic_text.strip(" .!")),
+                        original=original,
+                        english=model_input,
+                        input_language=input_language,
+                        user=user,
+                        profile=profile,
+                        output_language=output_language,
+                        context=page_context("PAGE_OUTLINE"),
+                        guard_events=decision.events,
+                        r=r,
+                    ),
+                )
+                return
+        if task == "MESSAGE" and eval_case is None and ask_topic:
+            ctx = page_context("PAGE_OUTLINE")
+            ctx["mode"] = r.mode_for(task, "CHAT").tag
+            yield "answer", chat_state.ask_topic_event(output_language, ctx, decision.events, r)
+            return
+        if task == "MESSAGE" and eval_case is None and pages.wants_page(req, sw, eval_case=False) and not page_web:
+            # "create me a document", "put this in a doc": the earlier answer as a page ("Open as a page"), or a
+            # fixed question back when there is nothing to put in it
+            if pages.from_answer_request(original, model_input, r):
+                from app.harness.previous_answer import usable
+
+                prev = usable(req)
+                hist_now = req.get("history") or []
+                if (
+                    earlier_text
+                    and (req.get("pages") or {}).get("canCreate")
+                    and pages.whole_chat_request(original, model_input, hist_now, r)
+                ):  # "all of the information in there": every answer of the chat, not only the last
+                    yield (
+                        "page",
+                        pages.from_chat_event(
+                            hist_now, output_language, page_context("PAGE_OUTLINE"), decision.events, r
+                        ),
+                    )
+                    return
+                if earlier_text and prev and prev.get("messageId") and (req.get("pages") or {}).get("canCreate"):
+                    yield (
+                        "page",
+                        pages.from_answer_event(
+                            prev, topic_q, output_language, page_context("PAGE_OUTLINE"), decision.events, r
+                        ),
+                    )
+                    return
+                if not earlier_text and not topic_q:
+                    yield (
+                        "answer",
+                        pages.ask_about_event(output_language, page_context("PAGE_OUTLINE"), decision.events, r),
+                    )
+                    return
+        if pages.wants_page(req, sw, eval_case=eval_case is not None) and not page_web:
+            intent = pages.decide(original, model_input, r, follow_up_topic=topic_q, wanted_format=wanted_format)
+            if intent.open and (req.get("pages") or {}).get("canCreate"):
+                yield (
+                    "page",
+                    pages.page_event(
+                        intent=intent,
+                        original=original,
+                        english=model_input,
+                        input_language=input_language,
+                        user=user,
+                        profile=profile,
+                        output_language=output_language,
+                        context=page_context("PAGE_OUTLINE"),
+                        guard_events=decision.events,
+                        r=r,
+                    ),
+                )
+                return
+            page_wanted = intent.open  # the account cannot take another page: a normal answer
 
     yield "status", {"stage": "ROUTING"}
     local, _ = _now(user)
@@ -221,13 +532,18 @@ async def prepare(req: dict[str, Any]) -> AsyncIterator[Event]:
     if "quality.tools" in sw:
         tool_results = []
     web_outcome: str | None = None
+    web_skip_code: str | None = None
     if web_asked:
-        from app.harness.router import web_skip_reason
+        from app.harness.router import skip_code, web_skip_reason
 
         has_answer = any(
             m.get("role") == "assistant" and str(m.get("content") or "").strip() for m in req.get("history") or []
         )
-        texts = [original, model_input]
+        texts = [original, model_input] + ([khmer_follow] if khmer_follow else [])
+        if follow_query and topic_q:  # "why?", "add more": decided on the topic it continues (chatState)
+            texts = [topic_q, follow_query]
+        elif cont_question and topic_q:  # "tell me about the first one": the topic with the message
+            texts = [topic_q, model_input]
         approved_q = (inp.get("approvedQuery") or "").strip()  # the person approved a search: never skipped
 
         def topic_check(t: str) -> tuple[list[str], list[dict[str, str]]]:
@@ -246,7 +562,7 @@ async def prepare(req: dict[str, Any]) -> AsyncIterator[Event]:
 
         reason = (
             None
-            if approved_q
+            if approved_q or page_web
             else web_skip_reason(
                 r,
                 routing.intents,
@@ -256,10 +572,12 @@ async def prepare(req: dict[str, Any]) -> AsyncIterator[Event]:
                 topic=topic_q,
                 topic_check=topic_check,
                 current_year=local.year,
+                smart="quality.smart_search" not in sw,
             )
         )
         if reason:
             web_outcome = "SKIPPED"
+            web_skip_code = skip_code(reason, r)
             routing = do_route(False)
         elif web_down:
             web_outcome = "UNAVAILABLE"
@@ -307,6 +625,18 @@ async def prepare(req: dict[str, Any]) -> AsyncIterator[Event]:
     pipeline = routing.pipeline
     mode = r.mode_for(task, pipeline)
     notes = all_notes(routing)
+    # previousAnswer: a rewrite keeps the earlier answer's sources; "continue" on a cut-off answer goes on from its end
+    from app.harness import previous_answer as prev_ans
+
+    prev = prev_ans.usable(req) if task == "MESSAGE" and eval_case is None else None
+    reuse_sources: list[dict[str, Any]] = []
+    if prev is not None and pipeline == "CHAT" and not (challenge or conv) and "quality.follow_up_context" not in sw:
+        earlier = verify.earlier_answer(history_all)
+        continuing = bool(earlier) and prev_ans.was_cut(prev) and prev_ans.asks_to_continue(original, r)
+        if continuing:
+            question = prev_ans.continue_question(topic_q, earlier or "", r)
+        if about_answer or continuing:
+            reuse_sources = prev_ans.sources_of(prev)
 
     context: dict[str, Any] = {
         "pipeline": pipeline,
@@ -325,14 +655,19 @@ async def prepare(req: dict[str, Any]) -> AsyncIterator[Event]:
         "mode": mode.tag,
         "answerFormat": wanted_format,
         "translationMissing": translation_missing,
+        **({"translateOther": translate_other} if translate_other else {}),
         **({"pivotNamesAdded": names_added} if names_added else {}),
         **({"webOutcome": web_outcome} if web_asked else {}),
+        **({"webSkipReason": web_skip_code} if web_skip_code else {}),
+        **({"page": {"wanted": True}} if page_wanted else {}),
         **sw.report(),
         "metrics": {"estimatedPromptTokens": None, "topSim": None, "chunksUsed": 0, "abstainedBeforeModel": False},
     }
     if eval_case is not None:
         context["evalCaseId"] = eval_case.id
         context["evalTask"] = task
+    if page_web:
+        context["pageWebNote"] = True
 
     if decision.action in ("BLOCK", "SUPPORT"):  # P5 → `blocked`, the model is never called
         key = refusal_key(r, decision.action, decision.categories, decision.rule)
@@ -350,7 +685,23 @@ async def prepare(req: dict[str, Any]) -> AsyncIterator[Event]:
 
     if tool_results:  # P8 (computed with the routing above)
         context["tools"] = tool_results
+        from app.harness.tools import calculation_only
+
+        if task == "MESSAGE" and calculation_only(original, tool_results, r.harness):
+            context["calculationOnly"] = True  # finalize: plain sentences, the Khmer line built by code
         yield "tools", tool_results
+        from app.harness import tool_answer
+
+        if (
+            task == "MESSAGE"
+            and eval_case is None
+            and not (challenge or conv or about_answer)
+            and tool_answer.is_tool_only(original, model_input, tool_results, r)
+        ):  # the tool's result is the whole answer: written by code from rules, no model call
+            ev = tool_answer.event(tool_results, output_language, context, decision.events, r)
+            if ev is not None:
+                yield "answer", ev
+                return
     tool_lines = [line(t) for t in tool_results]
 
     def abstain(reason: str, key: str) -> Event:
@@ -436,7 +787,16 @@ async def prepare(req: dict[str, Any]) -> AsyncIterator[Event]:
         # A pure follow-up searches its topic again; a message that cannot stand alone is resolved against the topic
         # (the last real question, never a complaint or a thanks); any other message is searched on its own.
         force = set(r.harness["web"]["skip"].get("forceWith") or []) & set(routing.intents)  # "are you sure?"
-        query = approved or build_query(model_input, topic_q, r, follow_up=question != model_input or bool(force))
+        if khmer_follow and not force:  # the new thing replaces the earlier question's ("… Thailand", not Cambodia)
+            query = approved or build_query(khmer_follow, topic_q, r)
+        else:
+            query = approved or (
+                follow_query
+                if follow_query and not force
+                else build_query(
+                    model_input, topic_q, r, follow_up=(question != model_input and not cont_question) or bool(force)
+                )
+            )
         if approved and approved != model_input:  # an edited query is user text: check it again
             q_decision = await check_input(r, approved, approved, guard_profile, off=guard_off)
             if q_decision.action in ("BLOCK", "SUPPORT"):
@@ -482,6 +842,7 @@ async def prepare(req: dict[str, Any]) -> AsyncIterator[Event]:
             and original != model_input
             and question == model_input
             and not force
+            and not khmer_follow  # the bare follow-up says nothing on its own: the resolved query only
         )
 
         def plan_for(q: str) -> tuple[list[dict[str, Any]], str]:
@@ -588,7 +949,26 @@ async def prepare(req: dict[str, Any]) -> AsyncIterator[Event]:
         if web_outcome:
             routing, pipeline, mode, notes = web_fallback(web_outcome)
 
+    state_block: str | None = None
+    # a rewrite, a challenge or a chip ("make it shorter", "are you sure?") carries the earlier answer itself: no block
+    rewrite_like = about_answer and not pure_follow_up
+    if (
+        task == "MESSAGE"
+        and eval_case is None
+        and "quality.follow_up_context" not in sw
+        and not conv
+        and not rewrite_like
+    ):
+        st = chat_state.state(req, topic_q, stand_alone=stand_alone and not about_answer, question=model_input, r=r)
+        state_block = chat_state.block(st, r)
+        if state_block:
+            context["chatState"] = {"topic": st.topic, "page": bool(st.page), "followUp": bool(follow_query)}
+
     def turn_notes() -> list[str]:
+        """The notes of the turn, then the CONVERSATION SO FAR block (chatState) last, right before the message."""
+        return [*_turn_notes(), *([state_block] if state_block else [])]
+
+    def _turn_notes() -> list[str]:
         """The notes of a conversation question, a challenge or a source request, before the router's own."""
         own = all_notes(routing)
         if challenge and pipeline == "CHAT":  # not searched (a calculation, search off, nothing found)
@@ -624,7 +1004,16 @@ async def prepare(req: dict[str, Any]) -> AsyncIterator[Event]:
 
     params = make_params()
     hist_key = "CONVERSATION" if conv else pipeline or "CHAT"
-    history = hist.prepare_history(history_all, hist_key, r.harness)
+    # only the current topic's messages go along (chatState): after a topic change the earlier topic's answers never
+    # reach the prompt, while follow-ups keep their whole topic; the CONVERSATION SO FAR block carries the rest
+    history_prompt = history_all
+    if task == "MESSAGE" and eval_case is None and topic_q and not conv and "quality.follow_up_context" not in sw:
+        from app.harness.followup import topic_start
+
+        history_prompt = (
+            [] if returns_to else history_all[topic_start(history_all, req.get("previousUserMessage"), r) :]
+        )
+    history = hist.prepare_history(history_prompt, hist_key, r.harness, stand_alone=stand_alone and not conv)
     if conv:  # older messages the question reaches for, as one block after the note
         from app.harness import conversation
 
@@ -635,6 +1024,25 @@ async def prepare(req: dict[str, Any]) -> AsyncIterator[Event]:
         if recalled:
             notes = [notes[0], recalled, *notes[1:]]
     var = variables(user, task, mode, answer_lang)
+    # the person's custom instructions (Settings): MESSAGE turns only, guarded once, after the rules, dropped first.
+    # "How to answer" that asks for a format ("three short bullet points") is the requested format when the message
+    # asks for none: it then beats the default answer shape and is enforced by code like a format in the message.
+    prefs_block: str | None = None
+    prefs_info: dict[str, Any] = {}
+    if task == "MESSAGE" and eval_case is None:
+        from app.harness import custom_instructions
+
+        ci = await custom_instructions.prepare(
+            user, r, guard_profile, guard_off, switched_off="quality.custom_instructions" in sw
+        )
+        prefs_block = ci.block
+        if ci.report.get("reason") != "NONE":
+            context["customInstructions"] = ci.report
+        if ci.echo:
+            context["prefsEcho"] = ci.echo
+        if ci.format and not wanted_format and "quality.answer_format" not in sw and not context.get("rewrite"):
+            wanted_format = dict(ci.format)
+            context["answerFormat"] = wanted_format
     from app.harness import answer_shape
 
     length = user.get("answerLength") or "NORMAL"
@@ -652,7 +1060,10 @@ async def prepare(req: dict[str, Any]) -> AsyncIterator[Event]:
         context["answerShape"] = "BROAD"
     shape_hint = answer_shape.hint(r, length) if broad else None
 
-    def build(evidence: list[str], hist_in: list[dict[str, str]]) -> tuple[list[dict[str, str]], int]:
+    def build(
+        evidence: list[str], hist_in: list[dict[str, str]], prefs: bool = True
+    ) -> tuple[list[dict[str, str]], int]:
+        """`prefs=False` for the bare prompt that sizes the evidence: the preferences never take evidence room."""
         return build_messages(
             rules=r,
             mode=mode,
@@ -669,6 +1080,8 @@ async def prepare(req: dict[str, Any]) -> AsyncIterator[Event]:
             injection_suspected=input_guard["injectionSuspected"],
             format_hint=answer_format.hint(wanted_format, r) or shape_hint,
             with_example=not conv,
+            preferences=prefs_block if prefs else None,
+            info=prefs_info if prefs else None,
         )
 
     evidence: list[str] = []
@@ -680,10 +1093,20 @@ async def prepare(req: dict[str, Any]) -> AsyncIterator[Event]:
         stale_year = None
         if "CURRENT_INFO" in routing.intents and web is not None:
             stale_year = trust.stale_year(web.chunks, _now(user)[0].date(), r)
+        from app.harness import measure
+
+        asked = measure.question(original, model_input, r) if task == "MESSAGE" and eval_case is None else None
+        if asked:  # one measurable fact: finalize writes the headline from the sources (rules → measure)
+            context["measure"] = asked
+        if "CURRENT_INFO" in routing.intents and web is not None:  # item 6: the dated "nothing newer" line
+            today = _now(user)[0].date()
+            newest = trust.newest_not_fresh(web.chunks, today, r)
+            if newest:
+                context["newestSource"], context["searchedOn"] = newest.isoformat(), today.isoformat()
         if stale_year:  # current-info question, every source a year old or undated: the model names the year
             notes = [*notes, trust.stale_note(stale_year, r)]  # in `bare`: its tokens leave the evidence budget
             context["staleYear"] = stale_year
-        bare, _ = build([], [])
+        bare, _ = build([], [], prefs=False)
         factor = float(profile.get("tokenFactor", 1.0))
         avail = int(profile["contextWindow"]) - params["maxTokens"] - r.harness["budgets"]["safetyTokens"]
         fixed = sum(est_tokens(m["content"], r.harness, factor) for m in bare)
@@ -709,7 +1132,7 @@ async def prepare(req: dict[str, Any]) -> AsyncIterator[Event]:
             notes = turn_notes()
             question = model_input if challenge else question
             params = make_params()
-            history = hist.prepare_history(history_all, pipeline or "CHAT", r.harness)
+            history = hist.prepare_history(history_prompt, pipeline or "CHAT", r.harness, stand_alone=stand_alone)
             var = variables(user, task, mode, answer_lang)
     if pipeline == "WEB":  # §7.7 source headers
         from app.web.evidence import display_title, page_key, same_site_names
@@ -737,6 +1160,8 @@ async def prepare(req: dict[str, Any]) -> AsyncIterator[Event]:
                     "url": c.url,
                     "publishedAt": c.published_at,
                     "chunkId": c.id or None,  # a snippet source has no stored chunk
+                    # every stored chunk joined into this source, in order (a reuse replays the same text)
+                    **({"chunkIds": ids} if (ids := [x.id for x in group if x.id and not x.snippet][:20]) else {}),
                     "snippet": c.text[:300],
                     "score": round(max(x.sim for x in group), 4),
                     "text": text,
@@ -762,7 +1187,7 @@ async def prepare(req: dict[str, Any]) -> AsyncIterator[Event]:
             names = {h.document_id: (h.document_id.removeprefix("fx:"), "EN") for h in hits}
         else:
             names = await document_names(str(user["id"]), list({h.document_id for h in hits}))
-        bare, _ = build([], [])
+        bare, _ = build([], [], prefs=False)
         factor = float(profile.get("tokenFactor", 1.0))
         avail = int(profile["contextWindow"]) - params["maxTokens"] - r.harness["budgets"]["safetyTokens"]
         fixed = sum(est_tokens(m["content"], r.harness, factor) for m in bare)
@@ -805,6 +1230,8 @@ async def prepare(req: dict[str, Any]) -> AsyncIterator[Event]:
                     "title": filename,
                     "documentId": h.document_id,
                     "chunkId": h.id,
+                    # SourceDto.chunkIds: join order, at most 20, chunkId always included
+                    "chunkIds": _with_id([x.id for x in group if x.id], h.id, 20),
                     "page": h.page,
                     "snippet": text[:300],
                     "score": round(h.sim, 4),
@@ -815,7 +1242,37 @@ async def prepare(req: dict[str, Any]) -> AsyncIterator[Event]:
         context["metrics"]["chunksUsed"] = len(sources)
         yield "sources", sources
 
+    if reuse_sources and not evidence and context["pipeline"] == "CHAT":
+        blocks, srcs = await prev_ans.evidence(
+            reuse_sources,
+            str(user["id"]),
+            bool(profile.get("khmerNative")),
+            None if "protect.prompt_injection" in sw else (lambda t: redact_instructions(r, t)),
+            r,
+            earlier=verify.earlier_answer(history_all),
+        )
+        if blocks:  # grounded like the turn that wrote the earlier answer, with the same numbers
+            pipeline = "WEB" if any(x["kind"] == "WEB" for x in srcs) else "RAG"
+            mode = r.mode_for(task, pipeline)
+            params = make_params()
+            var = variables(user, task, mode, answer_lang)
+            notes = [str(prev_ans.cfg(r).get("rewriteNote") or ""), *notes]
+            notes = [n for n in notes if n]
+            evidence = blocks
+            context.update(pipeline=pipeline, mode=mode.tag, sources=srcs, reusedSources=True)
+            context["metrics"]["chunksUsed"] = len(srcs)
+            yield "sources", srcs
+    if about_answer and task == "MESSAGE" and "quality.follow_up_context" not in sw:
+        from app.harness import rewrite_check
+
+        checked = rewrite_check.plan(original, verify.earlier_answer(history_all), r) or (
+            rewrite_check.plan(model_input, verify.earlier_answer(history_all), r) if model_input != original else None
+        )
+        if checked:  # "make it shorter": the earlier answer in full, with its [n], is the text to rewrite
+            question, context["rewrite"] = checked
     messages, est = build(evidence, history)
+    if prefs_block and prefs_info.get("preferences") == "DROPPED_TIGHT":
+        context["customInstructions"] = {**context["customInstructions"], "used": False, "reason": "DROPPED_TIGHT"}
     context["params"] = params
     context["promptHash"] = prompt_hash(messages)
     context["metrics"]["estimatedPromptTokens"] = est

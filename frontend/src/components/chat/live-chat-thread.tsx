@@ -1,7 +1,12 @@
 "use client";
 
 import { openSettings } from "@/lib/settings-modal";
-import { motion } from "motion/react";
+import { AnimatePresence, motion, useReducedMotion } from "motion/react";
+import { ArrowDown, ChevronLeft, ChevronRight, Pencil } from "lucide-react";
+import { cn } from "@/lib/utils";
+import { Icon } from "@/components/icon";
+import { format } from "@/i18n/messages";
+import { useCopy } from "./assistant-answer";
 import { useRouter } from "next/navigation";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Composer } from "@/components/app/composer";
@@ -9,19 +14,31 @@ import { useAttachToDocuments } from "./attach-to-documents";
 import { ModelNotice, modelNoticeText, setupErrorText } from "@/components/app/setup-notice";
 import { useMessages, useTranslate } from "@/i18n/provider";
 import { api, ApiError } from "@/lib/api";
-import { useChatModel } from "@/lib/chat-model";
+import { usableProviders, useChatModel } from "@/lib/chat-model";
 import { activePath, deepestLeaf, siblingsOf } from "@/lib/chat-tree";
 import { takePendingPrompt } from "@/lib/harness/pending";
 import { useHarnessTurn, type TurnFailure } from "@/lib/harness/useHarnessTurn";
 import { useSession } from "@/lib/session";
 import { featureState, useStatus } from "@/lib/status";
 import { loadRules, openRulesPanel, useRules, WEB_SEARCH_RULE } from "@/lib/rules";
-import type { ChatDto, ChatMessagesResponse, HarnessTurnRequest, MessageDto, SourceDto } from "@/types/api";
+import { followUpsFor } from "@/lib/followups";
+import { joinContinuations } from "@/lib/continuation";
+import { useJumpToMessage } from "@/lib/message-search";
+import { codeText } from "@/lib/error-text";
+import { modelAnswered, useJustSwitched } from "@/lib/model-switch";
+import { nameOf } from "@/components/app/model-picker";
+import type { AppMessages } from "@/i18n/messages/en/app";
+import type { ChatDto, ChatMessagesResponse, HarnessTurnRequest, MessageDto, ProviderDto, SourceDto } from "@/types/api";
 import { riseItem } from "./assistant-answer";
 import { LiveAssistantMessage } from "./live-message";
+import { isPageMessage, PageCard, PageModeChip } from "./page-card";
+import { withPageMode } from "@/lib/pages/chat-mode";
+import { isPageReply, PageReply, PageRefNote } from "./change-card";
 import { SearchApproval } from "./search-approval";
 import { LiveReply } from "./web-search-view";
 import { ShellRightPanel } from "@/components/app/right-panel";
+import { DockedPage } from "@/components/pages/docked-page";
+import { usePageLink } from "@/lib/pages/chat-link";
 import { useShell } from "@/components/app/shell-context";
 import { useSourcesPanelOpen } from "@/lib/sources-panel-pref";
 import { citedSources } from "@/lib/citations";
@@ -67,6 +84,8 @@ export function LiveChatThread({
   const attach = useAttachToDocuments();
   const { isDesktop } = useShell();
   const [panelOpen, setPanelOpen] = useSourcesPanelOpen();
+  // Pages: an answer that opens a page docks it here and starts the writing (Chat tab only).
+  usePageLink(data?.messages ?? null, sideSources);
   const [sheetOpen, setSheetOpen] = useState(false);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [hoverSource, setHoverSource] = useState<number | null>(null);
@@ -75,12 +94,30 @@ export function LiveChatThread({
   const [failure, setFailure] = useState<TurnFailure | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [restore, setRestore] = useState<{ text: string; key: number } | null>(null);
+  // Edit a sent message (a new sibling, API editOf): which bubble shows the editor, with the text to start from.
+  const [editing, setEditing] = useState<{ id: string; text: string } | null>(null);
+  // While an edit is being sent, the edited message and everything below it are hidden (the pending bubble takes
+  // their place). A message id, not a leaf: editing the first message hides the whole path.
+  const [hideFrom, setHideFrom] = useState<string | null>(null);
   const rules = useRules();
   useEffect(() => {
     void loadRules();
   }, []);
   const { ui, start, stop, respond, busy } = useHarnessTurn();
+  // The model writing the current turn, and whether it was just picked in the header (it may still be loading).
+  const [turnModel, setTurnModel] = useState<ProviderDto | null>(null);
+  const justSwitched = useJustSwitched();
+  useEffect(() => {
+    if (ui.text && turnModel) modelAnswered(turnModel.id);
+  }, [ui.text, turnModel]);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
+  const reduceMotion = useReducedMotion();
+  // Follow the answer: true while the reader is at (or near) the bottom. Only scrolling up clears it, so a smooth
+  // scroll on its way down or text growing below never stops the follow.
+  const atBottom = useRef(true);
+  const busyRef = useRef(false);
+  const [showJump, setShowJump] = useState(false);
   const showSpeed = session.me?.settings.showSpeedStats ?? true;
 
   const load = useCallback(async () => {
@@ -93,8 +130,47 @@ export function LiveChatThread({
     }
   }, [chatId]);
 
-  const scrollDown = () =>
-    requestAnimationFrame(() => scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" }));
+  const scrollDown = () => {
+    atBottom.current = true;
+    setShowJump(false);
+    requestAnimationFrame(() =>
+      scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: reduceMotion ? "auto" : "smooth" }),
+    );
+  };
+
+  useEffect(() => {
+    busyRef.current = busy;
+  }, [busy]);
+
+  // One passive scroll listener and one ResizeObserver on the content: while an answer is written the page follows it
+  // (instant scroll, only when the reader is at the bottom); otherwise "Jump to latest" shows when there is more below.
+  useEffect(() => {
+    const root = scrollRef.current;
+    const content = contentRef.current;
+    if (!root || !content) return;
+    const distance = () => root.scrollHeight - root.scrollTop - root.clientHeight;
+    let lastTop = root.scrollTop;
+    const onScroll = () => {
+      const d = distance();
+      if (d < 120) atBottom.current = true;
+      else if (root.scrollTop < lastTop - 1) atBottom.current = false;
+      lastTop = root.scrollTop;
+      setShowJump(!atBottom.current && d >= 120);
+    };
+    const ro = new ResizeObserver(() => {
+      if (busyRef.current && atBottom.current) {
+        root.scrollTo({ top: root.scrollHeight, behavior: "instant" });
+        lastTop = root.scrollTop;
+      }
+      setShowJump(!atBottom.current && distance() >= 120);
+    });
+    root.addEventListener("scroll", onScroll, { passive: true });
+    ro.observe(content);
+    return () => {
+      root.removeEventListener("scroll", onScroll);
+      ro.disconnect();
+    };
+  }, []);
 
   const add = (msg: MessageDto) => {
     setData((d) => (d ? { messages: [...d.messages.filter((x) => x.id !== msg.id), msg], leaf: msg.id } : d));
@@ -102,18 +178,31 @@ export function LiveChatThread({
   };
 
   const run = useCallback(
-    async (req: Omit<HarnessTurnRequest, "task" | "providerId" | "chatId">, userText: string | null) => {
-      if (!provider) return; // the model notice above the composer says why and what to do
+    async (
+      req: Omit<HarnessTurnRequest, "task" | "providerId" | "chatId">,
+      userText: string | null,
+      /** Answer again with another model: this turn only; the default model stays as it is. */
+      via?: ProviderDto,
+    ) => {
+      const turnProvider = via ?? provider;
+      if (!turnProvider) return; // the model notice above the composer says why and what to do
+      setTurnModel(turnProvider);
       setFailure(null);
       setNotice(null);
       setPendingUser(userText);
+      setEditing(null);
+      if (req.editOf) setHideFrom(req.editOf);
+      let saved = false;
       scrollDown();
+      if (sideSources) req = await withPageMode(req);
       await start(
-        { task: "MESSAGE", providerId: provider.id, chatId, ...req },
+        { task: "MESSAGE", providerId: turnProvider.id, chatId, ...req },
         {
           onUserMessage: (u) => {
+            saved = true;
             keepInPlace(u.id);
             setPendingUser(null);
+            setHideFrom(null);
             add(u);
           },
           onAssistantMessage: (msg) => {
@@ -126,7 +215,8 @@ export function LiveChatThread({
             setPendingUser(null);
             setFailure(f);
             // Refused before the question was saved (e.g. 503 from POST /turns): give the text back to the composer.
-            if (!f.userMessageId && userText) setRestore({ text: userText, key: Date.now() });
+            // An edit goes back to its own editor instead (below).
+            if (!f.userMessageId && userText && !req.editOf) setRestore({ text: userText, key: Date.now() });
             if (f.code === "FEATURE_UNAVAILABLE") void status.refresh();
           },
           onCancelled: () => {
@@ -134,9 +224,12 @@ export function LiveChatThread({
             setNotice(live.cancelled);
           },
         },
-        provider,
+        turnProvider,
       );
       setPendingUser(null);
+      setHideFrom(null);
+      // An edit that was not saved (refused, cancelled): the old branch shows again and the edited text stays open.
+      if (req.editOf && !saved && userText) setEditing({ id: req.editOf, text: userText });
       api.get<ChatDto>(`/api/chats/${chatId}`).then(onChat ?? session.touchChat).catch(() => undefined);
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -155,6 +248,12 @@ export function LiveChatThread({
   }, [chatId, load, run]);
 
   const providerWeb = session.provider?.features.webSearch ?? true;
+  const otherModels = useMemo(
+    () => usableProviders(session.providers, status.features?.hostChat ?? false, { documents: !!onCite }),
+    [session.providers, status.features?.hostChat, onCite],
+  );
+  // An edited message may search like one typed in this composer (the Rules panel switch applies on the server).
+  const editWebSearch = composer?.searchWeb !== false && featureState(status, "webSearch") === "ready" && providerWeb;
   /**
    * TURN_ON / VERIFY_WITH_WEB_SEARCH: web search is switched in the Rules panel only, so "Check with web search" shows
    * only while that rule is off and opens the panel; it never turns anything on by itself.
@@ -165,9 +264,24 @@ export function LiveChatThread({
     providerWeb &&
     rules.disabled.includes("quality.web_search");
 
-  const path = useMemo(() => (data ? activePath(data.messages, data.leaf) : []), [data]);
+  const fullPath = useMemo(() => (data ? activePath(data.messages, data.leaf) : []), [data]);
+  const path = useMemo(() => {
+    const cut = hideFrom ? fullPath.findIndex((x) => x.id === hideFrom) : -1;
+    return cut >= 0 ? fullPath.slice(0, cut) : fullPath;
+  }, [fullPath, hideFrom]);
   const last = path[path.length - 1];
+  // "Continue" answers are drawn joined to the cut-off answer they finish (the data stays two messages).
+  const joins = useMemo(() => joinContinuations(path), [path]);
+  // Opened from a message hit in the sidebar search (?m=<id>): scroll to it once the thread is on screen.
+  useJumpToMessage(path, data !== null);
   const unanswered = last?.role === "USER" ? last : null;
+  // "Which part?" chips: the same message again, with that section as the cursor's section (last answer only).
+  const pickSectionFor = (msg: MessageDto) => {
+    const asked = data?.messages.find((x) => x.id === msg.parentId)?.content;
+    const pageId = msg.meta.page?.pageId;
+    if (msg.id !== last?.id || !provider || busy || !asked || !pageId) return undefined;
+    return (k: number) => void run({ content: asked, page: { mode: "EDIT", pageId, hasSelection: false, cursorSection: k, section: k } }, asked);
+  };
 
   // Which answer is being read: the one crossing the upper middle of the chat (a band from 30% to 50% of its height).
   // Hysteresis: the current answer stays while it is still in the band, so two short answers in view do not flicker.
@@ -213,6 +327,7 @@ export function LiveChatThread({
     // Only the sources the answer cites (numbers in grounding.sentences[].citations); none without grounding.
     sources: citedSources(webSourcesOf(msg.meta.sources), msg.meta.grounding),
     level: msg.meta.grounding?.level ?? null,
+    accessed: msg.createdAt,
   });
   const reading = answers.find((x) => x.id === activeId) ?? answers[answers.length - 1];
   const entry: SourcesEntry | null = liveWeb
@@ -253,9 +368,19 @@ export function LiveChatThread({
     );
   }
 
+  // Just picked in the header and no word yet: the model may be loading (many seconds for a large one). The prepare
+  // stages (checking, searching…) still show; only the wait for the first word is named.
+  const loadingSwitched =
+    busy &&
+    !ui.text &&
+    !!turnModel &&
+    justSwitched === turnModel.id &&
+    (ui.stage === null || ui.stage === "QUEUED" || ui.stage === "GENERATING" || ui.stage === "BUILDING_PROMPT");
   const stageLabel =
     ui.phase === "loadingModel"
       ? t("app.chat.live.loadingModel", { pct: String(Math.round((ui.modelProgress?.p ?? 0) * 100)) })
+      : loadingSwitched && turnModel
+      ? t("app.chat.live.loadingNamed", { model: nameOf(turnModel) })
       : ui.retryReason === "EMPTY"
       ? live.tryAgain
       : ui.retryReason === "INVALID"
@@ -270,19 +395,40 @@ export function LiveChatThread({
     <div className="flex h-full flex-col">
       <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto [scrollbar-width:none]">
         <motion.div
+          ref={contentRef}
           initial="hidden"
           animate="show"
           variants={{ show: { transition: { staggerChildren: 0.05 } } }}
           className="mx-auto flex w-[min(var(--chat-width),calc(100%-108px))] flex-col gap-7 pt-3 pb-8 max-sm:w-[calc(100%-32px)]"
         >
           {header}
-          {path.map((msg) =>
+          {path.filter((msg) => !joins.hidden.has(msg.id)).map((msg) =>
             msg.role === "USER" ? (
               <Fragment key={msg.id}>
-                <UserBubble text={msg.content} appear={!inPlace.has(msg.id)} />
+                <UserBubble
+                  text={msg.content}
+                  appear={!inPlace.has(msg.id)}
+                  busy={busy}
+                  editText={editing?.id === msg.id ? editing.text : null}
+                  onEdit={() => setEditing({ id: msg.id, text: msg.content })}
+                  onCancelEdit={() => setEditing(null)}
+                  onSaveEdit={(text) => void run({ content: text, editOf: msg.id, webSearch: editWebSearch }, text)}
+                  version={versionOf(data?.messages ?? [], msg)}
+                  onVersion={(d) => void switchVersion(msg, d)}
+                />
               </Fragment>
             ) : (
               <div key={msg.id} data-answer-id={msg.id} className="w-full">
+              {isPageMessage(msg) ? (
+                <PageCard
+                  message={msg}
+                  chatId={chatId}
+                  busy={busy}
+                  onAnswerInChat={msg.id === last?.id && provider ? () => void run({ regenerateOf: msg.id, page: { mode: "NEVER" } }, null) : undefined}
+                />
+              ) : isPageReply(msg) ? (
+                <PageReply message={msg} onPickSection={pickSectionFor(msg)} />
+              ) : (
               <LiveAssistantMessage
                 message={msg}
                 onShowSources={sideSources ? () => openSources(msg.id) : undefined}
@@ -295,8 +441,21 @@ export function LiveChatThread({
                 version={versionOf(data?.messages ?? [], msg)}
                 onVersion={(d) => void switchVersion(msg, d)}
                 onRegenerate={() => void run({ regenerateOf: msg.id }, null)}
+                models={provider ? { list: otherModels, onPick: (p) => void run({ regenerateOf: msg.id }, null, p) } : undefined}
+                askedIn={data?.messages.find((x) => x.id === msg.parentId)?.meta.inputLanguage ?? null}
+                continued={joins.earlierOf.get(msg.id)}
                 onWebSearch={webRuleOff ? (e) => openRulesPanel(WEB_SEARCH_RULE, e.currentTarget) : undefined}
+                followUps={
+                  msg.id === last?.id && provider
+                    ? {
+                        items: followUpsFor(msg, { translation: featureState(status, "translation") === "ready" }),
+                        onSend: (phrase) => void run({ content: phrase, webSearch: editWebSearch }, phrase),
+                      }
+                    : undefined
+                }
               />
+              )}
+              <PageRefNote message={msg} />
               </div>
             ),
           )}
@@ -322,7 +481,7 @@ export function LiveChatThread({
               <p className="text-[13.5px] text-muted-foreground">
                 {notice ??
                   setupErrorText(m.app.setup, failure?.code ?? "", failure?.feature, failure?.reason, status) ??
-                  failureText(failure, live)}
+                  failureText(failure, live, m.app)}
               </p>
               {(failure?.code === "PROVIDER_ERROR" || failure?.feature === "hostChat") && (
                 <button
@@ -348,7 +507,25 @@ export function LiveChatThread({
         </motion.div>
       </div>
 
-      <div className="mx-auto w-[min(calc(var(--chat-width)+20px),calc(100%-88px))] shrink-0 pt-3 max-sm:w-[calc(100%-16px)]">
+      <div className="relative mx-auto w-[min(calc(var(--chat-width)+20px),calc(100%-88px))] shrink-0 pt-3 max-sm:w-[calc(100%-16px)]">
+        <AnimatePresence>
+          {showJump && (
+            <motion.button
+              key="jump"
+              type="button"
+              aria-label={live.jumpToLatest}
+              title={live.jumpToLatest}
+              initial={{ opacity: 0, y: 6 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: 6 }}
+              transition={{ duration: 0.16 }}
+              onClick={scrollDown}
+              className="glass absolute bottom-full left-1/2 z-10 mb-1 -ml-[18px] flex size-9 items-center justify-center rounded-full text-foreground hover:bg-accent focus-visible:shadow-[0_0_0_3px_var(--brand-blue-soft)] focus-visible:outline-none"
+            >
+              <ArrowDown size={17} aria-hidden />
+            </motion.button>
+          )}
+        </AnimatePresence>
         <ModelNotice model={model} className="mb-3" />
         {sideSources && attach.panel}
         <Composer
@@ -360,8 +537,10 @@ export function LiveChatThread({
           waiting={model.kind === "loading"}
           cannotSendReason={modelNoticeText(m.app.setup, model)}
           restore={restore}
+          draftKey={chatId}
           onStop={() => void stop()}
           onSubmit={(text, o) => void run({ content: text, webSearch: o.webSearch && providerWeb }, text)}
+          leading={sideSources ? <PageModeChip /> : undefined}
           {...composer}
         />
         <p className="mt-[9px] -mb-[5px] text-center text-[11.5px] leading-[14px] text-placeholder">{m.common.aiDisclaimer}</p>
@@ -387,18 +566,21 @@ export function LiveChatThread({
           />
         </ShellRightPanel>
       )}
+      {sideSources && <DockedPage chatId={chatId} />}
     </div>
   );
 }
 
 type LiveMessages = ReturnType<typeof useMessages>["app"]["chat"]["live"];
 
-function failureText(f: TurnFailure | null, live: LiveMessages) {
+function failureText(f: TurnFailure | null, live: LiveMessages, app: AppMessages) {
   if (!f) return live.noAnswer;
   if (f.code === "PROVIDER_ERROR") return live.providerErrors[f.providerError ?? "GENERIC"];
   if (f.code === "TURN_EXPIRED") return live.expired;
   if (f.code === "STREAM_INTERRUPTED") return live.connectionLost;
-  return f.message || live.noAnswer;
+  // Plain words for the code, never the server's English message (a guard refusal keeps its own text).
+  if (f.code === "GUARD_BLOCKED" && f.message) return f.message;
+  return f.code ? codeText(app, f.code) : live.noAnswer;
 }
 
 function versionOf(all: MessageDto[], msg: MessageDto) {
@@ -406,13 +588,188 @@ function versionOf(all: MessageDto[], msg: MessageDto) {
   return { index: Math.max(0, sibs.findIndex((s) => s.id === msg.id)), count: sibs.length };
 }
 
-function UserBubble({ text, appear = true }: { text: string; appear?: boolean }) {
+const actionBtn =
+  "flex size-[30px] items-center justify-center rounded-[15px] text-icon transition-colors hover:bg-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-40";
+const EDIT_MAX = 4000;
+
+/**
+ * A sent message. Copy and Edit show on hover and on keyboard focus (always on touch screens); "< 1 / 2 >" when the
+ * message has other versions. Edit opens an inline editor: Enter saves, Shift+Enter is a new line, Esc cancels.
+ * The pending bubble (no `onEdit`) has no actions.
+ */
+function UserBubble({
+  text,
+  appear = true,
+  busy = false,
+  editText = null,
+  onEdit,
+  onCancelEdit,
+  onSaveEdit,
+  version,
+  onVersion,
+}: {
+  text: string;
+  appear?: boolean;
+  busy?: boolean;
+  /** Not null: the editor is open, starting from this text. */
+  editText?: string | null;
+  onEdit?: () => void;
+  onCancelEdit?: () => void;
+  onSaveEdit?: (text: string) => void;
+  version?: { index: number; count: number };
+  onVersion?: (delta: -1 | 1) => void;
+}) {
+  const m = useMessages();
+  const a = m.app.chat.actions;
+  const [copied, copy] = useCopy();
+  const editBtn = useRef<HTMLButtonElement>(null);
+  const editingNow = editText !== null;
+  // Closing the editor puts focus back on Edit (keyboard users keep their place).
+  const wasEditing = useRef(editingNow);
+  useEffect(() => {
+    const lost = !document.activeElement || document.activeElement === document.body;
+    if (wasEditing.current && !editingNow && lost) editBtn.current?.focus({ preventScroll: true });
+    wasEditing.current = editingNow;
+  }, [editingNow]);
+
+  if (editingNow && onSaveEdit && onCancelEdit) {
+    return <EditBox initial={editText} busy={busy} onSave={onSaveEdit} onCancel={onCancelEdit} />;
+  }
   return (
-    <motion.div variants={riseItem} initial={appear ? "hidden" : false} animate="show" className="flex w-full justify-end">
+    <motion.div
+      variants={riseItem}
+      initial={appear ? "hidden" : false}
+      animate="show"
+      className="group flex w-full flex-col items-end gap-1"
+    >
       <p className="max-w-[85%] rounded-[22px] bg-surface-muted px-[18px] py-[11px] text-[15px] leading-[22px] whitespace-pre-wrap text-foreground">
         {text}
       </p>
+      {onEdit && (
+        <div
+          className={cn(
+            "flex items-center gap-[2px] transition-opacity duration-150 group-focus-within:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100",
+            version && version.count > 1 ? "opacity-100" : "opacity-0",
+          )}
+        >
+          {version && onVersion && version.count > 1 && (
+            <div className="mr-1 flex items-center text-[12px] text-muted-foreground tabular-nums">
+              <button
+                type="button"
+                className={actionBtn}
+                disabled={busy || version.index === 0}
+                onClick={() => onVersion(-1)}
+                aria-label={a.previousVersion}
+              >
+                <ChevronLeft size={15} />
+              </button>
+              <span aria-label={format(a.versionOf, { n: version.index + 1, total: version.count })}>
+                {version.index + 1} / {version.count}
+              </span>
+              <button
+                type="button"
+                className={actionBtn}
+                disabled={busy || version.index === version.count - 1}
+                onClick={() => onVersion(1)}
+                aria-label={a.nextVersion}
+              >
+                <ChevronRight size={15} />
+              </button>
+            </div>
+          )}
+          <button
+            type="button"
+            onClick={() => copy(text)}
+            aria-label={copied ? m.common.copied : a.copyMessage}
+            title={copied ? m.common.copied : a.copyMessage}
+            className={actionBtn}
+          >
+            <Icon name={copied ? "chat-check" : "chat-copy"} size={copied ? 12 : 15} />
+          </button>
+          <button
+            ref={editBtn}
+            type="button"
+            onClick={onEdit}
+            disabled={busy}
+            aria-label={a.editMessage}
+            title={a.editMessage}
+            className={actionBtn}
+          >
+            <Pencil size={14} />
+          </button>
+        </div>
+      )}
     </motion.div>
+  );
+}
+
+function EditBox({
+  initial,
+  busy,
+  onSave,
+  onCancel,
+}: {
+  initial: string;
+  busy: boolean;
+  onSave: (text: string) => void;
+  onCancel: () => void;
+}) {
+  const a = useMessages().app.chat.actions;
+  const [value, setValue] = useState(initial.slice(0, EDIT_MAX));
+  const ref = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    el.focus({ preventScroll: true });
+    el.setSelectionRange(el.value.length, el.value.length);
+  }, []);
+  const canSave = !busy && value.trim().length > 0;
+  const save = () => {
+    if (canSave) onSave(value.trim());
+  };
+  return (
+    <form
+      className="ml-auto flex w-full max-w-[85%] flex-col gap-2 rounded-[22px] bg-surface-muted px-[18px] py-[11px] focus-within:shadow-[0_0_0_3px_var(--brand-blue-soft)]"
+      onSubmit={(e) => {
+        e.preventDefault();
+        save();
+      }}
+    >
+      <textarea
+        ref={ref}
+        value={value}
+        maxLength={EDIT_MAX}
+        aria-label={a.editLabel}
+        onChange={(e) => setValue(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+            e.preventDefault();
+            save();
+          } else if (e.key === "Escape") {
+            e.preventDefault();
+            e.stopPropagation();
+            onCancel();
+          }
+        }}
+        className="field-sizing-content max-h-60 min-h-[44px] w-full resize-none bg-transparent text-[15px] leading-[22px] text-foreground outline-none"
+      />
+      <div className="flex items-center justify-end gap-2">
+        <button
+          type="button"
+          onClick={onCancel}
+          className="rounded-full px-3 py-[6px] text-[12.5px] font-medium text-foreground hover:bg-accent"
+        >
+          {a.cancelEdit}
+        </button>
+        <button
+          type="submit"
+          aria-disabled={!canSave || undefined}
+          className="bg-primary-fill rounded-full px-3 py-[6px] text-[12.5px] font-medium aria-disabled:cursor-not-allowed aria-disabled:opacity-40"
+        >
+          {a.saveEdit}
+        </button>
+      </div>
+    </form>
   );
 }
 

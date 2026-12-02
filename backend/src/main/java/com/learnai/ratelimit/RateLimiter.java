@@ -33,7 +33,13 @@ public class RateLimiter {
             Map.entry("images.generate", List.of(per(10, Duration.ofHours(1)))),
             Map.entry("messages.translate", List.of(per(60, Duration.ofHours(1)))),
             Map.entry("voice.token", List.of(per(30, Duration.ofHours(1)))),
-            Map.entry("evals.create", List.of(per(10, Duration.ofDays(1)))));
+            Map.entry("evals.create", List.of(per(10, Duration.ofDays(1)))),
+            Map.entry("pages.save", List.of(per(60, Duration.ofMinutes(1)))),
+            Map.entry("pages.create", List.of(per(30, Duration.ofHours(1)))), // also POST /api/pages/{id}/writing
+            Map.entry("pages.export", List.of(per(20, Duration.ofHours(1)))),
+            Map.entry("pages.translate", List.of(per(60, Duration.ofHours(1)))),
+            Map.entry("chats.search", List.of(per(60, Duration.ofMinutes(1)))),
+            Map.entry("users.export", List.of(per(1, Duration.ofHours(1)))));
 
     private final Cache<String, Bucket> cache = Caffeine.newBuilder()
             .expireAfterAccess(Duration.ofHours(2))

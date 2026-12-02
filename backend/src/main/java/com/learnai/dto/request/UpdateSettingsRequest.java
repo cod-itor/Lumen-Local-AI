@@ -14,7 +14,8 @@ import java.util.UUID;
 
 /**
  * Partial {@code SettingsDto} (PATCH). Absent fields stay unchanged. {@code temperature}: absent = unchanged,
- * JSON {@code null} = back to the mode default (Optional.empty()).
+ * JSON {@code null} = back to the mode default (Optional.empty()). {@code aboutMe} / {@code howToAnswer}: absent or
+ * null = unchanged, blank = cleared; at most 1500 characters (code points), checked in the service.
  */
 public record UpdateSettingsRequest(
         Theme theme,
@@ -27,5 +28,7 @@ public record UpdateSettingsRequest(
         @Pattern(regexp = "STANDARD|STRICT", message = "guardProfile must be STANDARD or STRICT") String guardProfile,
         @Size(max = 64) String timezone,
         Boolean showSpeedStats,
-        UUID defaultProviderId) {
+        UUID defaultProviderId,
+        String aboutMe,
+        String howToAnswer) {
 }

@@ -32,4 +32,17 @@ public final class LearningDtos {
 
     public record QuizResultDto(UUID quizId, double score, boolean passed, List<QuizItemResult> results,
                                 LearningStepDto step, LearningStepDto nextStep) {}
+
+    /** {@code GET /api/learning-paths/{id}/mistakes}: wrong answers of submitted attempts, step order. */
+    public record MistakesDto(UUID pathId, List<MistakeDto> items) {}
+
+    public record MistakeDto(UUID quizId, UUID stepId, int stepPosition, String stepTitle, String question,
+                             List<String> options, Integer chosenIndex, int answerIndex, String explanation,
+                             String evidence, Instant attemptedAt) {}
+
+    /** {@code GET /api/learning/stats}: a study day is a day (in the account's time zone) with a quiz attempt. */
+    public record LearningStatsDto(String timezone, int streakDays, List<String> activeDays, int quizzesPassedThisWeek,
+                                   List<WeakStepDto> weakSteps) {}
+
+    public record WeakStepDto(UUID pathId, String pathTitle, UUID stepId, String stepTitle, float bestScore) {}
 }

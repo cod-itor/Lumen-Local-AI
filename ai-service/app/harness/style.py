@@ -397,16 +397,29 @@ def _parse(text: str, cfg: dict[str, Any]) -> list[_Line]:
 
         mbl = _BOLD_LINE.match(body)
         nxt = next((x for x in raw[i:] if x.strip()), None)
+        inner = mbl.group(1).strip() if mbl else ""
+        # "**What is it?**" or "**Key steps:**" alone on a line is a section label even inside a run of lines
+        label_end = bool(re.search(r"[?？:：]$", inner))
         fake_heading = bool(
             mbl
             and nxt is not None
             and len(body) <= max_bold + 4
-            and re.search(r"[^\W\d_]", mbl.group(1))
-            and not re.search(r"[=≈≠<>×÷±→]", mbl.group(1))  # a bold formula line is not a heading
-            and (blank_before or not out or out[-1].kind != "para")  # nor is a bold line inside a paragraph
-            and not re.search(r"[.!,;:：]$", mbl.group(1).strip())
+            and re.search(r"[^\W\d_]", inner)
+            and not re.search(r"[=≈≠<>×÷±→]", inner)  # a bold formula line is not a heading
+            and (blank_before or not out or out[-1].kind != "para" or label_end)  # nor is a bold line in a paragraph
+            and not re.search(r"[.!,;]$", inner)
+            # "Key Steps:" is a section label; "Example:" / "Note:" (one word) stays a bold label; a long lead-in
+            # sentence ending in ":" is text
+            and not (re.search(r"[:：]$", inner) and not 2 <= len(inner.split()) <= 8)
             and (not stack or ind <= stack[0].raw)
         )
+        if fake_heading and mbl and re.search(r"[:：]$", inner):
+            mbl = re.match(r"(?s)^(.*)$", inner.rstrip(":：").rstrip())  # "Key Steps:" → heading "Key Steps"
+        long_bold = bool(  # a whole bold line too long for a heading: plain text, not a fake document title
+            mbl and not fake_heading and nxt is not None and len(body) > max_bold + 4 and blank_before
+        )
+        if long_bold and mbl:
+            body = inner
         # plain text: a new paragraph, or more text of the current list item
         if stack and not fake_heading and (not blank_before or ind > stack[0].raw):
             while len(stack) > 1 and blank_before and ind <= stack[-1].raw:
@@ -457,6 +470,12 @@ def _rank_headings(lines: list[_Line], cfg: dict[str, Any]) -> None:
             plain_title = titled and len(first.text.split()) >= 2 and not re.search(r"[\d:：]", first.text)
             if over_real and plain_title:
                 pass  # "**The Water Cycle**" above real headings: a title
+            elif re.search(r"[?？]$", first.text) and len(heads) > 1:
+                break  # "**What is X?**" opening a run of sections: the first section heading, not the answer
+            elif not over_real and not titled and re.search(r"[?？]$", first.text):
+                first.kind, first.text = "para", first.text  # a lone bold question on top: plain text
+                heads = heads[1:]
+                break
             elif over_real or not titled:
                 first.kind, first.text = "para", f"**{first.text}**"  # may be the answer itself: stays as written
                 heads = heads[1:]
@@ -549,7 +568,8 @@ def _render(lines: list[_Line], cfg: dict[str, Any]) -> str:
         elif ln.kind == "heading":
             if out:
                 out.append("")
-            out.append("#" * ln.level + " " + ln.text)
+            # a bold label line not ranked (reflow only) stays a bold line, never a 7-level heading
+            out.append(f"**{ln.text}**" if ln.level >= _PSEUDO else "#" * ln.level + " " + ln.text)
         elif ln.kind in ("code", "icode"):
             if out and out[-1] != "" and (ln.gap or prev is None or prev.kind != ln.kind):
                 out.append("")
@@ -581,6 +601,12 @@ def _strip_opener(text: str, patterns: list[re.Pattern[str]]) -> str:
             break
         text = rest[0].upper() + rest[1:] if rest[0].islower() else rest
     return text
+
+
+def strip_hedge(text: str, patterns: list[re.Pattern[str]]) -> str:
+    """Closing knowledge hedges ("I am not sure about the most current information on X.") removed from the end."""
+    out = _strip_closer(text, patterns)
+    return re.sub(r"\n{3,}", "\n\n", out).rstrip() if out != text else text
 
 
 def _strip_closer(text: str, patterns: list[re.Pattern[str]]) -> str:
@@ -699,7 +725,34 @@ def restyle(text: str, cfg: dict[str, Any] | None, patterns: dict[str, list[re.P
     return text
 
 
+def verdict_first(text: str, verdicts: list[re.Pattern[str]]) -> str:
+    """A verdict or direct answer written as the opening heading ("## False", "### **Yes**") becomes plain text at the
+    start of the first sentence ("False. The Great Wall …"): an answer never opens with a heading that is the answer
+    (owner 2026-12-02). Patterns: rules/harness.yaml → style.verdictHeadings (matched against the heading's words)."""
+    if not verdicts:
+        return text
+    lines = text.split("\n")
+    i = next((k for k, ln in enumerate(lines) if ln.strip()), None)
+    if i is None:
+        return text
+    m = re.match(r"^\s{0,3}#{1,6}\s+(.+?)\s*#*\s*$", lines[i])
+    if not m:
+        return text
+    word = re.sub(r"[*_`]", "", m.group(1)).strip().rstrip(".:!។")
+    if not word or not any(p.fullmatch(word) for p in verdicts):
+        return text
+    word = re.split(r"\s{0,2}[:–]\s{0,2}", word)[-1].strip() or word  # "Verdict: False" → "False"
+    word = word[:1].upper() + word[1:]
+    end = "។" if re.search(r"[\u1780-\u17ff]", word) else "."
+    j = next((k for k in range(i + 1, len(lines)) if lines[k].strip()), None)
+    nxt = lines[j] if j is not None else ""
+    if j is not None and not re.match(r"^\s*(#|[-*+]\s|\d+[.)]\s|\||```|>)", nxt):
+        return "\n".join([*lines[:i], f"{word}{end} {nxt.strip()}", *lines[j + 1 :]])
+    return "\n".join([*lines[:i], f"{word}{end}", *lines[i + 1 :]])
+
+
 def _once(text: str, cfg: dict[str, Any], patterns: dict[str, list[re.Pattern[str]]]) -> str:
+    text = verdict_first(text, patterns.get("style.verdictHeadings", []))
     if cfg.get("latexToText", True):
         text = "\n".join(seg if is_code else _outside_lines(seg) for is_code, seg in _split_code(text))
     lines = _parse(text, cfg)

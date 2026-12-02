@@ -118,7 +118,10 @@ public class TurnFinalizer {
             String code = "EMPTY".equals(status) ? "EMPTY_OUTPUT" : "SCHEMA_INVALID";
             if (!store.fail(id, code, TurnStatus.FINALIZING)) return new Lost();
             outcomes.onTerminal(id);
-            return new Terminal(result(t, TurnStatus.FAILED, null, FAILED_NOTICE, null));
+            // The AI service may say why, in the output language (e.g. "The model answered in the wrong language").
+            String notice = resp.path("notice").isString() && !resp.get("notice").asString().isBlank()
+                    ? resp.get("notice").asString() : FAILED_NOTICE;
+            return new Terminal(result(t, TurnStatus.FAILED, null, notice, null));
         }
         if (t.getTask() != Task.MESSAGE) return applyTask(t, resp, status);
         MessageStatus ms;
@@ -157,6 +160,7 @@ public class TurnFinalizer {
         UUID id = t.getId();
         if ("BLOCKED".equals(status) || "SUPPORT".equals(status)) {
             if (!store.transition(id, TurnStatus.BLOCKED, TurnStatus.FINALIZING)) return new Lost();
+            outcomes.taskEffects(id);
             return new Terminal(result(t, TurnStatus.BLOCKED, null, resp.path("content").asString(""),
                     "SUPPORT".equals(status) ? "SUPPORT" : "REPLACE"));
         }
@@ -170,7 +174,9 @@ public class TurnFinalizer {
             return new Terminal(result(t, TurnStatus.CANCELLED, null, null, null));
         }
         if (data == null) return new Lost();
-        return new Terminal(new TurnResult(id, t.getTask(), TurnStatus.COMPLETED, null, data.orElse(null), null,
+        // A page task may carry a one-time note (API_CONTRACT §6.13); it is not stored.
+        String notice = t.getTask().isPage() ? resp.path("notice").asString(null) : null;
+        return new Terminal(new TurnResult(id, t.getTask(), TurnStatus.COMPLETED, null, data.orElse(null), notice,
                 null));
     }
 

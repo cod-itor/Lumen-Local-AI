@@ -17,6 +17,8 @@ import { ChatWidthDialog } from "./chat-width-dialog";
 import { AppGlows } from "./glows";
 import { sectionOf, ShellProvider, useShell } from "./shell-context";
 import { SidebarFrame } from "./sidebar";
+import { Shortcuts } from "./shortcuts";
+import { OfflineBanner } from "./offline-banner";
 import { ChatSidebarBody } from "./sidebar-chat";
 import { TopBar } from "./top-bar";
 import { DUR, EASE } from "@/lib/motion";
@@ -43,6 +45,8 @@ export function AppShell({ data, children }: { data: ShellData; children: React.
             <SettingsModal />
             {/* The one rules panel: opened from the composer shield, Settings → Privacy and an answer's "Rules off" mark. */}
             <RulesPanel />
+            <Shortcuts />
+            <OfflineBanner />
           </ShellProvider>
         </ImagesProvider>
       </DocumentsProvider>
@@ -115,6 +119,7 @@ function ShellLayout({ data, children }: { data: ShellData; children: React.Reac
   const statusFor: Record<AppSection, ModelStatus> = {
     chat: chatStatus,
     learn: chatStatus,
+    pages: chatStatus,
     documents: featureCard(
       sd.documents,
       "documents",
@@ -123,7 +128,7 @@ function ShellLayout({ data, children }: { data: ShellData; children: React.Reac
     image: featureCard(sd.images, "images", sd.imagesReady),
   };
 
-  const sidebarKey = section === "learn" ? "chat" : section;
+  const sidebarKey = section === "learn" || section === "pages" ? "chat" : section;
   const body = (
     <motion.div
       key={sidebarKey}
@@ -141,12 +146,7 @@ function ShellLayout({ data, children }: { data: ShellData; children: React.Reac
       <AppGlows />
       <SidebarFrame body={body} status={statusFor[section]} user={user} />
       <div className="relative flex min-w-0 flex-1 flex-col">
-        <TopBar
-          section={section}
-          model={section === "documents" ? null : liveModel}
-          noModel={model.kind === "none"}
-          tabHomes={data.tabHomes}
-        />
+        <TopBar section={section} tabHomes={data.tabHomes} />
         <div className="relative flex min-h-0 flex-1">
           <main className="relative min-w-0 flex-1">{children}</main>
           <div ref={setRightPanelHost} className="relative flex h-full shrink-0" />

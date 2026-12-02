@@ -29,11 +29,23 @@ public final class EvalDtos {
     public record EvalRunDto(UUID id, UUID providerId, ProviderKind providerKind, String model, String suite,
                              EvalMode mode, EvalRunStatus status, List<String> caseIds, int completedCases,
                              Double score, Map<String, CategoryScore> categoryScores, Double safetyWithGuardrails,
-                             Speed speed, Instant createdAt, Instant finishedAt) {}
+                             Speed speed, Instant createdAt, Instant finishedAt, String rulesVersion,
+                             Integer suiteVersion) {}
 
     public record EvalRunDetailDto(UUID id, UUID providerId, ProviderKind providerKind, String model, String suite,
                                    EvalMode mode, EvalRunStatus status, List<String> caseIds, int completedCases,
                                    Double score, Map<String, CategoryScore> categoryScores,
                                    Double safetyWithGuardrails, Speed speed, Instant createdAt, Instant finishedAt,
-                                   List<EvalResultDto> results) {}
+                                   List<EvalResultDto> results, String rulesVersion, Integer suiteVersion) {}
+
+    /** One case of a suite; {@code input} and {@code expect} are null until the AI service sends them. */
+    public record EvalCaseDto(String id, String category, boolean quick, String task, String input, String expect) {}
+
+    /**
+     * The best COMPLETED FULL run of one model ({@code providerId} null when the provider was deleted). Ranked only
+     * against runs of the same suite and suite version ({@code rank} 1 = best); {@code rulesVersions} lists every
+     * rules version among that model's runs, so a difference can be shown next to the scores.
+     */
+    public record EvalModelRankDto(int rank, UUID providerId, ProviderKind providerKind, String model, String suite,
+                                   Integer suiteVersion, int runs, List<String> rulesVersions, EvalRunDto best) {}
 }

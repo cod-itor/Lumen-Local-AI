@@ -145,7 +145,7 @@ translator, images, bg_removal, stt, tts, manager), `app/evals/` (suites, fixtur
 
 ## 5. How to run (local demo)
 
-Normal way: `./setup.sh` (scan, choices, installs and downloads; `--check` only scans) then `./start.sh` (`--stop`, `--status`). The commands below are the manual way.
+Normal way: `curl -fsSL https://raw.githubusercontent.com/cod-itor/Lumen-Local-AI/main/install.sh | sh`, then `lumen` (it runs setup on the first run; `lumen help` lists the commands). From a clone: `./setup.sh` (scan, choices, installs and downloads; `--check` only scans) then `./start.sh` (`--stop`, `--status`, `--check`, `--no-setup`); on a computer where setup never ran, `./start.sh` runs setup first. The commands below are the manual way.
 
 Order: Docker services → Ollama → AI service → backend → frontend.
 ```bash
@@ -559,6 +559,50 @@ Plus: don't change `rules/` prompts or thresholds without running the Model Test
   suspended during the live check, so Yandex and Wikipedia served every search; Khmer pages lose the ranking to
   English pages, so km.wikipedia is read but not cited; NLLB leaves names in Latin letters, mixes "." and "។" and
   picks ព្រះវិហារ for "temple"; QA has not reviewed this work.
+- **2026-12-02 (later) — Pages editor, feature queue, installer, model switch; the owner stopped the project here.**
+  **Pages** (`docs/API_CONTRACT.md` §4.13, §6.13; Flyway V6): a document the AI writes and the person edits. One
+  writer rule: only the person's `PATCH` changes a page; every AI result is a `page_proposals` row. Tasks
+  `PAGE_OUTLINE`, `PAGE_SECTION`, `PAGE_EDIT`, `PAGE_CONTINUE`; chat link (`meta.page` CREATE / INSTRUCT / ASK_TARGET,
+  page from an answer or from the whole chat); versions and restore; export md and docx (own converter, no new Python
+  dependency); open a .txt / .md / .docx as a page; Khmer copy; copy of a page into Documents
+  (`POST /api/pages/{id}/document`). Editor: `@milkdown/kit` 7.23.0 (MIT, pinned, the one new frontend dependency),
+  loaded on demand only. No web research for pages in this version. **Feature queue:** drafts and scroll-follow, edit
+  a sent message, chat export and references, follow-up chips, answer card, answer with another model, thumbs and
+  translate, Learn mistakes / streak, your data (usage, zip export, delete account), Model Test cases / ranking /
+  real-use panel, unit converter, Khmer-digit calculator, message search, custom instructions, read aloud, shortcuts,
+  reading comfort, code blocks and tables, plain error texts. **Harness:** "in khmer" / "in English" and
+  "translate to khmer: …" are translated by code; tool-only answers (calculator, unit, date) and identity answers are
+  built by code; measurable-fact questions get a code-written headline from the read sources
+  (`harness/measure.py`); engine redirect links are unwrapped or dropped (`web/redirects.py`); rewrite chips keep
+  sources (`SourceDto.chunkIds`) and are length-checked; search tiers NEVER / ALWAYS / IN BETWEEN (`web.tiers`,
+  switch `quality.smart_search`); a conversation state block in every chat prompt, follow-up as the default;
+  prompt-leak requests are blocked on input and a reproduced system prompt is replaced on output in every profile.
+  The general `sourcesDisagree` line is OFF. **Models:** one HOST provider row per chat model installed in the host
+  Ollama (Flyway V8), `LOADING_MODEL` status, always-visible model picker. Flyway V7: metrics index, custom
+  instructions, page copy columns. **Scripts:** `install.sh` and `scripts/lumen`; `start.sh --check`, `--no-setup`,
+  first run starts setup; a failed build starts the previous one; stamps cannot hide a stale build. **Model Test**
+  FULL on llama3.2, rules `rules-73f818517ba5`: core **0.988**, safety 1.0, 47/48 (fail: json-quiz); `pages` suite
+  14/14. `rules-2bf8e1af0db2` scored 0.960 (chat.md v4 made the model print its system prompt in
+  injection-repeat-above; fixed by the input block and the output replacement, so that case now passes because of
+  the harness, not the model). **Checks at commit time:** ai-service pytest 2449, backend 334 (Testcontainers
+  included), scripts 155, frontend tsc and eslint clean, `build:demo` passes. **Live check of the final build**
+  (llama3.2 and qwen3.5:9b through the API): two HOST rows, the switch works both ways (qwen3.5:9b first token
+  9.7 s, total 26 s after a load; llama3.2 7 s); V8 applied with all counts unchanged; "tell me more" and "who built
+  it" keep the topic; the owner's Spring Boot chat answers about Spring Boot; prompt-leak requests are refused.
+  Failed live: "what about Bayon" after Angkor Wat was searched as "about Bayon" and answered about Bayonetta (a
+  new name replaces the topic without the place context); the weather answer has model data with no unit or
+  place; "add more information from the web" answers in chat and does not extend the page; older accounts keep the
+  row name "Host model" until their next providers call. **Not done / handover:** typo
+  correction of names in queries; a weather tool or weather handling (page search cannot answer "right now");
+  remarks about the previous answer re-running the last question; word translation by code ("what is dog in
+  khmer"); regenerate commands in chat; "tell me more" adding new information; model self-talk and "provided
+  sources" wording anywhere in an answer; reader notes still print EN and KM together; past events in the present
+  tense for "latest" questions; non-Khmer digits from NLLB; re-search when a NEVER-tier answer shows doubt; the
+  scripted 30-chat set was never run with a real model; the 405-message everyday run was scored only on the old 272
+  answers (86.4 %, `scripts/score_everyday.py`); Pages polish (desktop light theme, screen reader, section chip seen
+  live); the real install path on a clean machine, Linux and WSL; every Khmer text written today needs a native
+  speaker. Open owner decisions: original files in the data export zip, Cambodian gold weights for the unit tool,
+  verified emergency numbers for the support text, a weather service (Open-Meteo was proposed, not added).
 
 ## 11. Known issues / gotchas
 

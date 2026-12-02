@@ -818,7 +818,7 @@ async def test_generate_refused_without_host_chat(live, monkeypatch, tmp_path):
     with pytest.raises(ServiceError) as e:
         await api.generate(GEN)
     assert e.value.code == "FEATURE_UNAVAILABLE"
-    assert e.value.extra["details"] == details("hostChat")
+    assert e.value.extra["details"] == {**details("hostChat"), "model": "llama3.2"}  # the model the turn asked for
     features.reset()
     live["probe"] = up(ollama_tags=None)  # Ollama not answering: refused before streaming, "run ./start.sh"
     with pytest.raises(ServiceError) as e:
@@ -878,9 +878,9 @@ async def test_missing_host_model_names_setup(monkeypatch):
             "error",
             {
                 "code": "FEATURE_UNAVAILABLE",
-                "message": MSG["hostChat"],
+                "message": "llama3.2 is not installed on this computer.",  # the model the turn asked for
                 "retryable": False,
-                "details": details("hostChat"),
+                "details": {**details("hostChat"), "model": "llama3.2"},
             },
         )
     ]

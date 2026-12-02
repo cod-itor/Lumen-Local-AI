@@ -51,6 +51,11 @@ def _patterns(label: str) -> tuple[re.Pattern[str], ...]:
         re.compile(rf"{lab}(?=\s*{_CITE})"),
         # "(according to Source 4)" with no citation next to it → "[4]"
         re.compile(inner),
+        # "mentioned in Source 3: …" with no citation next to it → "mentioned in the source [3]: …"
+        re.compile(
+            rf"\b((?:[Aa]ccording to|[Aa]s stated in|[Aa]s per|[Bb]ased on|[Ii]n|[Ff]rom|[Bb]y))\s+{lab}"
+            rf"(?![*_\d])(?!\s*{_CITE})"
+        ),
     )
 
 
@@ -123,10 +128,11 @@ def _fix(
         return part
     out = _name_sources(part, sites or {}) if narration else part
     if label:
-        paren_after, paren_before, after_prep, bare, paren_alone = _patterns(label)
+        paren_after, paren_before, after_prep, bare, paren_alone, prep_alone = _patterns(label)
         out = paren_after.sub(r"\1", out)
         out = paren_before.sub("", out)
         out = paren_alone.sub(_label_to_cite, out)
+        out = prep_alone.sub(lambda m: f"{m.group(1)} the source{_label_to_cite(m)}", out)
         out = after_prep.sub(r"\1 the source", out)
         out = bare.sub(_the_source, out)
     for old, new in sorted(words.items(), key=lambda kv: len(kv[0]), reverse=True):

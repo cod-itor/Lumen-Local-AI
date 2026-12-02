@@ -11,5 +11,6 @@ import java.util.UUID;
 @JsonInclude(JsonInclude.Include.ALWAYS)
 public record SettingsDto(Theme theme, UiLanguage uiLanguage, OutputLanguage outputLanguage, AnswerLength answerLength,
                           Double temperature, boolean askBeforeSearch, String guardProfile, String timezone,
-                          boolean showSpeedStats, UUID defaultProviderId) {
+                          boolean showSpeedStats, UUID defaultProviderId,
+                          String aboutMe, String howToAnswer) {
 }

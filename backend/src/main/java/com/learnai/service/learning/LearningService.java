@@ -3,6 +3,9 @@ package com.learnai.service.learning;
 import com.learnai.client.AiServiceClient;
 import com.learnai.dto.request.LearningRequests;
 import com.learnai.dto.response.LearningDtos.LearningPathDto;
+import com.learnai.dto.response.LearningDtos.LearningStatsDto;
+import com.learnai.dto.response.LearningDtos.MistakesDto;
+import com.learnai.dto.response.LearningDtos.WeakStepDto;
 import com.learnai.dto.response.LearningDtos.LearningStepDto;
 import com.learnai.dto.response.LearningDtos.QuizDto;
 import com.learnai.dto.response.LearningDtos.QuizItemResult;
@@ -33,6 +36,8 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.time.LocalDate;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -84,6 +89,43 @@ public class LearningService {
     @Transactional(readOnly = true)
     public LearningPathDto get(UUID userId, UUID id) {
         return mapper.path(owned(userId, id));
+    }
+
+    /** Feature 10: the wrong answers of this path's submitted quizzes (another person's path: 404). */
+    @Transactional(readOnly = true)
+    public MistakesDto mistakes(UUID userId, UUID pathId) {
+        LearningPath p = owned(userId, pathId);
+        List<LearningStep> all = steps.findByPathIdOrderByPosition(p.getId());
+        if (all.isEmpty()) return new MistakesDto(p.getId(), List.of());
+        List<Quiz> qs = quizzes.findByUserIdAndStepIdIn(userId, all.stream().map(LearningStep::getId).toList());
+        List<QuizAttempt> as = qs.isEmpty() ? List.of()
+                : attempts.findByUserIdAndQuizIdIn(userId, qs.stream().map(Quiz::getId).toList());
+        return new MistakesDto(p.getId(), LearningProgress.mistakes(all, qs, as));
+    }
+
+    /** Feature 10: study streak, active days, quizzes passed this week and up to three weak steps. */
+    @Transactional(readOnly = true)
+    public LearningStatsDto stats(UUID userId) {
+        ZoneId zone = zone(ctx.settings(userId).getTimezone());
+        LearningProgress.Activity a = LearningProgress.activity(attempts.findByUserId(userId), zone,
+                LocalDate.now(zone));
+        List<WeakStepDto> weak = new ArrayList<>();
+        for (LearningStep s : steps.findWeakSteps(userId, PageRequest.of(0, 3))) {
+            LearningPath p = paths.findByIdAndUserId(s.getPathId(), userId).orElse(null);
+            if (p == null) continue;
+            String title = p.getPlan() == null ? "" : p.getPlan().path("title").asString("");
+            weak.add(new WeakStepDto(p.getId(), title.isBlank() ? p.getGoal() : title, s.getId(), s.getTitle(),
+                    s.getBestScore()));
+        }
+        return new LearningStatsDto(zone.getId(), a.streakDays(), a.activeDays(), a.passedThisWeek(), weak);
+    }
+
+    private static ZoneId zone(String id) {
+        try {
+            return ZoneId.of(id == null || id.isBlank() ? "Asia/Phnom_Penh" : id);
+        } catch (java.time.DateTimeException e) {
+            return ZoneId.of("Asia/Phnom_Penh");
+        }
     }
 
     @Transactional

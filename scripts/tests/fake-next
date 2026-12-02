@@ -2,7 +2,9 @@
 . "${SHIM_DIR:?}/_lib.sh"
 log_call "$@"
 case $1 in
-  build) [ -f "$S/offline" ] && { echo "Failed to fetch font \`Inter\`."; echo "URL: https://fonts.googleapis.com/css2?family=Inter"; exit 1; }
+  build) [ -f "$S/build.fail" ] && { mkdir -p .next && rm -f .next/BUILD_ID; [ -f "$S/build.fail.noold" ] && rm -rf .next.lumen-old
+           echo "src/lib/demo/pages.ts(560,3): error TS2741: Property 'upToDate' is missing"; echo "Failed to type check."; exit 1; }
+         [ -f "$S/offline" ] && { echo "Failed to fetch font \`Inter\`."; echo "URL: https://fonts.googleapis.com/css2?family=Inter"; exit 1; }
          mkdir -p .next && echo fake-build >.next/BUILD_ID && echo "Compiled successfully"; exit 0 ;;
   start) serve 3000 node ;;
 esac

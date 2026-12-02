@@ -8,11 +8,16 @@ import { buttonVariants } from "@/components/ui/button";
 import { format } from "@/i18n/messages";
 import { useMessages } from "@/i18n/provider";
 import { api } from "@/lib/api";
-import { initialsOf, modelLabel } from "@/lib/session";
+import { initialsOf, useSession } from "@/lib/session";
+import { useErrorText } from "@/lib/error-text";
+import { useLastScores, useSwitchModel, whereOf, WHERE_ORDER } from "@/lib/model-switch";
+import { nameOf } from "@/components/app/model-picker";
+import { usableProviders } from "@/lib/chat-model";
 import { featureState, SETUP_LABELS, stoppedProgram, useStatus, type FeatureKey } from "@/lib/status";
 import { showSettingsSection } from "@/lib/settings-modal";
 import { cn } from "@/lib/utils";
 import type { MeResponse, OutputLanguage, ProviderDto, SettingsDto } from "@/types/api";
+import { clearAllDrafts } from "@/lib/drafts";
 
 /** The signed-in user (GET /api/auth/me) and a real log out (POST /api/auth/logout). */
 export function AccountCard() {
@@ -31,6 +36,7 @@ export function AccountCard() {
   }, []);
 
   const logOut = async () => {
+    clearAllDrafts();
     await api.post("/api/auth/logout").catch(() => undefined);
     // Full reload on purpose: nothing of the old session stays in memory.
     // eslint-disable-next-line @next/next/no-location-assign-relative-destination
@@ -53,49 +59,73 @@ export function AccountCard() {
   );
 }
 
-/** The user's models (providers) with "Use this", plus which helper models are installed on this computer. */
+/**
+ * The user's models grouped by where they run, with "Make default" and "Test", the last Model Test score, and how to
+ * get another model; plus which helper models are installed on this computer. The list is the session's, so the
+ * header picker follows a switch made here (lib/model-switch).
+ */
 export function YourModels() {
   const msgs = useMessages();
   const s = msgs.settings.yourModels;
   const status = useStatus();
-  const [providers, setProviders] = useState<ProviderDto[] | null>(null);
+  const session = useSession();
+  const switchModel = useSwitchModel();
+  const plainError = useErrorText();
+  const scores = useLastScores(true);
   const [failed, setFailed] = useState(false);
   const [switching, setSwitching] = useState<string | null>(null);
+  const [note, setNote] = useState<{ ok: boolean; text: string } | null>(null);
+  const providers: ProviderDto[] | null = session.loading ? null : session.providers;
+  const { reloadProviders } = session;
 
   const load = useCallback(async () => {
     setFailed(false);
     void status.refresh();
     try {
-      setProviders(await api.get<ProviderDto[]>("/api/providers"));
+      await reloadProviders();
     } catch {
       setFailed(true);
     }
-  }, [status]);
+  }, [status, reloadProviders]);
 
+  // Fresh list on open: models pulled into Ollama since the app started show up here.
   useEffect(() => {
-    let alive = true;
-    api
-      .get<ProviderDto[]>("/api/providers")
-      .then((p) => alive && setProviders(p))
-      .catch(() => alive && setFailed(true));
-    return () => {
-      alive = false;
-    };
-  }, []);
+    void reloadProviders();
+  }, [reloadProviders]);
 
   const use = async (p: ProviderDto) => {
     setSwitching(p.id);
+    setNote(null);
     try {
-      await api.post<ProviderDto>(`/api/providers/${p.id}/default`);
-      setProviders((list) => list?.map((x) => ({ ...x, isDefault: x.id === p.id })) ?? list);
-    } catch {
-      await load();
+      await switchModel(p);
+      setNote({ ok: true, text: format(s.switched, { model: nameOf(p) }) });
+    } catch (e) {
+      setNote({ ok: false, text: `${s.switchFailed} ${plainError(e)}` });
     } finally {
       setSwitching(null);
     }
   };
 
-  const inUse = providers?.find((p) => p.isDefault) ?? providers?.[0];
+  // An uninstalled HOST model (available false) can be removed; an installed one cannot (409 CANNOT_DELETE_HOST).
+  const remove = async (p: ProviderDto) => {
+    setSwitching(p.id);
+    setNote(null);
+    try {
+      await api.del(`/api/providers/${p.id}`);
+      await reloadProviders();
+      setNote({ ok: true, text: format(s.removed, { model: nameOf(p) }) });
+    } catch (e) {
+      setNote({ ok: false, text: `${s.removeFailed} ${plainError(e)}` });
+    } finally {
+      setSwitching(null);
+    }
+  };
+
+  const inUse = session.provider;
+  const usable = providers ? usableProviders(providers, status.features?.hostChat ?? false) : [];
+  const groups = WHERE_ORDER.map((where) => ({ where, list: (providers ?? []).filter((p) => whereOf(p.kind) === where) })).filter(
+    (g) => g.list.length > 0,
+  );
   const f = status.features;
   const HELPERS = ["documents", "webSearch", "translation", "voice", "voiceKhmer", "bgRemoval", "images"] as const satisfies FeatureKey[];
   // A stopped AI service is not "not installed": say what is down instead of listing everything as missing.
@@ -133,51 +163,108 @@ export function YourModels() {
           </div>
         ) : providers === null ? (
           <div className="h-[76px] animate-pulse bg-foreground/5" />
-        ) : providers.length === 0 ? (
-          <p className="p-5 text-[14px] text-muted-foreground">{s.empty}</p>
         ) : (
-          <ul role="radiogroup" aria-label={s.title} className="divide-y divide-border">
-            {providers.map((p) => {
-              const on = p.id === inUse?.id;
-              return (
-                <li key={p.id} className="flex flex-wrap items-center gap-x-4 gap-y-2 p-4 sm:px-5">
-                  <span className="flex size-9 items-center justify-center rounded-xl bg-foreground/8 text-foreground">
-                    <Laptop className="size-4" />
-                  </span>
-                  <div className="flex min-w-0 flex-1 flex-col">
-                    <span className="truncate text-[15px] font-medium text-foreground">{modelLabel(p)}</span>
-                    <span className="truncate text-[12.5px] text-muted-foreground">
-                      {s.kinds[p.kind]} · <span className="font-mono">{p.model}</span>
-                    </span>
-                    {p.kind === "HOST" && hostMissing && (
-                      <span className="text-[12.5px] text-muted-foreground">
-                        {host === "notRunning"
-                          ? `${s.hostNotRunning} ${s.startHintOllama}`
-                          : `${s.hostNotInstalled} ${format(s.setupHint, { tick: SETUP_LABELS.hostChat })}`}
-                      </span>
-                    )}
-                  </div>
-                  {on ? (
-                    <span className="inline-flex items-center gap-1 rounded-full bg-success/15 px-3 py-1.5 text-[13px] font-medium text-success-foreground">
-                      <Check className="size-3.5" /> {s.inUse}
-                    </span>
-                  ) : (
-                    <button
-                      type="button"
-                      role="radio"
-                      aria-checked={false}
-                      disabled={switching !== null || (p.kind === "HOST" && hostMissing)}
-                      onClick={() => void use(p)}
-                      className={cn(buttonVariants({ variant: "outline", size: "sm" }), "rounded-full")}
-                    >
-                      {switching === p.id ? "…" : s.use}
-                    </button>
-                  )}
-                </li>
-              );
-            })}
-          </ul>
+          <>
+            {groups.map((g) => (
+              <section key={g.where} aria-label={s.groups[g.where]} className="border-b border-border last:border-b-0">
+                <h4 className="px-4 pt-3.5 pb-1 text-[12px] font-medium tracking-[0.3px] text-muted-foreground sm:px-5">
+                  {s.groups[g.where]}
+                </h4>
+                <ul className="divide-y divide-border">
+                  {g.list.map((p) => {
+                    const on = p.id === inUse?.id;
+                    const sc = scores.get(p.id);
+                    const gone = p.available === false;
+                    return (
+                      <li key={p.id} className="flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3 sm:px-5">
+                        <span
+                          className={cn(
+                            "flex size-9 items-center justify-center rounded-xl bg-foreground/8 text-foreground",
+                            gone && "opacity-50",
+                          )}
+                        >
+                          <Laptop className="size-4" />
+                        </span>
+                        <div className="flex min-w-0 flex-1 flex-col">
+                          <span className={cn("truncate text-[15px] font-medium", gone ? "text-muted-foreground" : "text-foreground")}>
+                            {nameOf(p)}
+                          </span>
+                          <span className="truncate text-[12.5px] text-muted-foreground">
+                            {s.kinds[p.kind]} · <span className="font-mono">{p.model}</span>
+                          </span>
+                          {gone && (
+                            <span className="text-[12.5px] text-muted-foreground">{format(s.uninstalled, { model: p.model })}</span>
+                          )}
+                          {p.kind === "HOST" && !gone && !hostMissing && (
+                            <span className="text-[12.5px] text-muted-foreground">{s.autoFound}</span>
+                          )}
+                          {p.kind === "HOST" && !gone && hostMissing && (
+                            <span className="text-[12.5px] text-muted-foreground">
+                              {host === "notRunning"
+                                ? `${s.hostNotRunning} ${s.startHintOllama}`
+                                : `${s.hostNotInstalled} ${format(s.setupHint, { tick: SETUP_LABELS.hostChat })}`}
+                            </span>
+                          )}
+                          {sc && (
+                            <span className="text-[12.5px] text-muted-foreground">
+                              {format(s.lastScore, { score: `${Math.round(sc.score * 100)}%`, mode: s.modes[sc.mode] })}
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-2">
+                          {gone ? (
+                            <button
+                              type="button"
+                              disabled={switching !== null}
+                              onClick={() => void remove(p)}
+                              className={cn(buttonVariants({ variant: "outline", size: "sm" }), "rounded-full")}
+                            >
+                              {switching === p.id ? "…" : s.remove}
+                            </button>
+                          ) : (
+                            <Link
+                              href={`/test?provider=${encodeURIComponent(p.id)}`}
+                              className={cn(buttonVariants({ variant: "ghost", size: "sm" }), "rounded-full")}
+                            >
+                              <Gauge /> {s.testIt}
+                            </Link>
+                          )}
+                          {gone ? null : on ? (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-success/15 px-3 py-1.5 text-[13px] font-medium text-success-foreground">
+                              <Check className="size-3.5" /> {s.inUse}
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={switching !== null || !usable.some((x) => x.id === p.id)}
+                              onClick={() => void use(p)}
+                              className={cn(buttonVariants({ variant: "outline", size: "sm" }), "rounded-full")}
+                            >
+                              {switching === p.id ? "…" : s.makeDefault}
+                            </button>
+                          )}
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </section>
+            ))}
+            {usable.length <= 1 && (
+              <div className="flex flex-col gap-1 border-t border-border p-4 text-[13px] leading-[19px] text-muted-foreground sm:px-5">
+                <span className="font-medium text-foreground">{usable.length === 0 ? s.noneYet : s.onlyOne}</span>
+                <span>{s.howOllama}</span>
+                <span>{s.howBrowser}</span>
+              </div>
+            )}
+          </>
         )}
+        <p
+          role="status"
+          className={cn("px-4 pb-3 text-[13px] sm:px-5", !note && "sr-only", note && !note.ok ? "text-destructive" : "text-foreground")}
+        >
+          {note?.text ?? ""}
+        </p>
       </div>
 
       <div className="grid gap-3 sm:grid-cols-2">

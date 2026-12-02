@@ -7,6 +7,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
+from app.harness.digits import KHMER_TO_ASCII
 from app.rules.models import Rules
 
 SUGGESTION_LABELS = {
@@ -157,6 +158,7 @@ def web_skip_reason(
     topic: str | None = None,
     topic_check: Callable[[str], tuple[list[str], list[dict[str, str]]]] | None = None,
     current_year: int | None = None,
+    smart: bool = True,
 ) -> str | None:
     """The search decision for a chat turn that asked for web search (rules/harness.yaml → web.skip, web.search):
     None = search, else the reason the message is answered as CHAT. Search on a signal or a knowledge question;
@@ -205,7 +207,7 @@ def web_skip_reason(
     back_q = has_earlier_answer and any(
         p.search(t) for p in rules.patterns.get("web.search.knowledgeNotAfterAnswer", []) for t in texts
     )
-    if has_earlier_answer and topic and not back_q and _topic_searches(rules, topic, topic_check, signal):
+    if has_earlier_answer and topic and not back_q and _topic_searches(rules, topic, topic_check, signal, smart):
         if any(p.search(t) for p in rules.patterns.get("web.search.moreAboutTopic", []) for t in texts):
             return None  # "tell me more" about a question that searches: search it again for new information
         from app.web.evidence import continues
@@ -227,7 +229,8 @@ def web_skip_reason(
     if not back and any(
         p.search(_cleaned(rules, t)) for p in rules.patterns.get("web.search.knowledge", []) for t in texts
     ):
-        return None  # a knowledge question
+        # a knowledge question: searched only when it is specific (rules panel "Search only when needed" off: always)
+        return knowledge_tier(rules, texts) if smart else None
     if not back and any(p.search(t) for p in rules.patterns.get("web.search.nameOnly", []) for t in texts):
         return None  # a bare proper name: a lookup
     return "NO_SIGNAL"
@@ -238,14 +241,97 @@ def _topic_searches(
     topic: str,
     topic_check: Callable[[str], tuple[list[str], list[dict[str, str]]]] | None,
     signal: Callable[[list[str]], bool],
+    smart: bool = True,
 ) -> bool:
     """The earlier question would itself be searched: a signal or a knowledge question, and none of its own skips."""
     t_intents, t_tools = topic_check(topic) if topic_check else ([], [])
     if _hard_skip(rules, t_intents, t_tools, [topic]) or _soft_skip(rules, t_intents, t_tools, [topic]):
         return False
-    return signal([topic]) or any(
-        p.search(_cleaned(rules, topic)) for p in rules.patterns.get("web.search.knowledge", [])
+    return signal([topic]) or (
+        any(p.search(_cleaned(rules, topic)) for p in rules.patterns.get("web.search.knowledge", []))
+        and (not smart or knowledge_tier(rules, [topic]) is None)
     )
+
+
+# ---------------------------------------------------------------- the tier of a knowledge question (web.tiers)
+
+
+def skip_code(reason: str, rules: Rules) -> str:
+    """The reason a turn was answered from the model, as the code the UI shows (web.tiers.reasonCodes):
+    KNOWN_TOPIC, SMALL_TALK, WRITING_OR_ADVICE, MATHS, DATE, FOLLOW_UP, CONVERSATION, …"""
+    codes = (rules.harness["web"].get("tiers") or {}).get("reasonCodes") or {}
+    base = reason.removeprefix("TOPIC_")
+    return str(codes.get(base) or codes.get("default") or base)
+
+
+_LATIN = re.compile(r"[A-Za-z]")
+_KHMER = re.compile(r"[\u1780-\u17ff]")
+_CAPITALISED = re.compile(r"(?<=[\w,;:] )[A-Z][a-z'’-]{2,}")
+_SUFFIXES = ("'s", "’s", "ies", "es", "s", "ed", "ing")
+
+
+def _tier_words(rules: Rules, key: str) -> set[str]:
+    return {str(w).casefold() for w in (rules.harness["web"].get("tiers") or {}).get(key) or []}
+
+
+def _known(word: str, known: set[str]) -> bool:
+    w = word.casefold().strip("'’")
+    if w in known or w.isdigit():
+        return True
+    for s in _SUFFIXES:
+        if w.endswith(s) and len(w) - len(s) >= 2 and (w[: -len(s)] in known or w[: -len(s)] + "e" in known):
+            return True
+    return w.endswith("ies") and w[:-3] + "y" in known
+
+
+def specific_words(rules: Rules, text: str) -> list[str]:
+    """The content words of an English question that are neither common words nor well-known names (web.tiers):
+    the specific names a model may not know well ("vann molyvann", "ielts", "blendspace")."""
+    from app.web.evidence import _content, _light, _tokens
+
+    known = _tier_words(rules, "common") | _tier_words(rules, "knownNames") | _tier_words(rules, "local")
+    known |= {str(w).casefold() for w in (rules.harness.get("chatState") or {}).get("genericWords") or []}
+    text = _cleaned(rules, text)
+    for p in rules.patterns.get("web.tiers.concept", []) + rules.patterns.get("web.tiers.fact", []):
+        text = p.sub(" ", text)
+    words = [re.sub(r"[^\w'’-]", "", w) for w in _content(rules, _tokens(_light(text, rules)))]
+    return [w for w in words if len(w) > 1 and not _known(w, known)]
+
+
+def _local(rules: Rules, texts: list[str]) -> bool:
+    local = _tier_words(rules, "local")
+    names = (rules.harness.get("language") or {}).get("khmerNames") or {}
+    for t in texts:
+        low = t.casefold()
+        if any(re.search(rf"\b{re.escape(w)}\b", low) for w in local):
+            return True
+        if any(k in t for k in names):
+            return True
+    return False
+
+
+def knowledge_tier(rules: Rules, texts: list[str]) -> str | None:
+    """A knowledge question no signal searched (rules/harness.yaml → web.tiers): None = search, "KNOWN_TOPIC" =
+    answered from the model. A local thing searches. A fact question (who / when / how many …) searches when it names
+    something specific; a concept question (what is / explain / why / how does …) only with a specific number or a
+    specific name written with a capital inside the sentence (any other question is weighed like a concept). A Khmer
+    question without its English pivot searches its facts (the words cannot be weighed) and answers its concepts."""
+    texts = [t for t in texts if t and t.strip()]
+    if _local(rules, texts):
+        return None
+    fact = any(p.search(_cleaned(rules, t)) for p in rules.patterns.get("web.tiers.fact", []) for t in texts)
+    latin = [t for t in texts if _LATIN.search(t)]
+    if fact:
+        if not latin:
+            return None
+        return None if any(specific_words(rules, t) for t in latin) else "KNOWN_TOPIC"
+    if any(p.search(t) for p in rules.patterns.get("web.tiers.specificNumber", []) for t in texts):
+        return None
+    for t in latin:
+        rare = {w.casefold() for w in specific_words(rules, t)}
+        if any(m.group(0).casefold() in rare for m in _CAPITALISED.finditer(t)):
+            return None
+    return "KNOWN_TOPIC"
 
 
 def _cleaned(rules: Rules, text: str) -> str:
@@ -254,7 +340,7 @@ def _cleaned(rules: Rules, text: str) -> str:
     return text
 
 
-_KHMER_DIGITS = str.maketrans("០១២៣៤៥៦៧៨៩", "0123456789")
+_KHMER_DIGITS = KHMER_TO_ASCII
 
 
 def _signal(rules: Rules, texts: list[str], year_from: int | None = None) -> bool:
@@ -300,6 +386,8 @@ def _hard_skip(rules: Rules, intents: list[str], tool_results: list[dict[str, st
             return i
     if any(_calculation(rules, t) for t in texts):
         return "CALCULATION"
+    if "MATH" in intents and any(t.get("tool") == "UNIT" for t in tool_results):
+        return "CALCULATION"  # a unit conversion the app computed (harness/tools.find_conversions)
     return None
 
 

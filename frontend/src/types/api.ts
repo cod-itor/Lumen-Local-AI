@@ -25,7 +25,8 @@ export type ProviderKind = "HOST" | "BROWSER" | "LOCAL_OLLAMA" | "REMOTE_URL";
 export type GenerationSide = "SERVER" | "CLIENT";
 export type Task =
   | "MESSAGE" | "TITLE" | "IMAGE_CLARIFY" | "IMAGE_PROMPT" | "LEARN_QUESTION" | "LEARN_PLAN" | "LEARN_STEP"
-  | "QUIZ" | "EVAL_CASE";
+  | "QUIZ" | "EVAL_CASE"
+  | "PAGE_OUTLINE" | "PAGE_SECTION" | "PAGE_EDIT" | "PAGE_CONTINUE";
 export type Pipeline = "CHAT" | "RAG" | "WEB";
 export type TurnStatus =
   | "PREPARING" | "AWAITING_APPROVAL" | "READY" | "GENERATING" | "FINALIZING"
@@ -33,7 +34,8 @@ export type TurnStatus =
 export type TurnStage =
   | "CHECKING_INPUT" | "TRANSLATING_INPUT" | "ROUTING" | "RETRIEVING" | "SEARCHING" | "READING"
   | "BUILDING_PROMPT" | "QUEUED" | "GENERATING" | "CHECKING_OUTPUT" | "VERIFYING_SOURCES"
-  | "TRANSLATING_OUTPUT" | "SAVING";
+  | "TRANSLATING_OUTPUT" | "SAVING"
+  | "LOADING_MODEL"; // detail = the model name; sent once before the first token when the host loads the model
 export type FinishReason = "STOP" | "LENGTH" | "ABORTED" | "GUARD_STOP" | "LOOP_STOP";
 export type GroundingLevel = "GROUNDED" | "PARTIAL" | "UNGROUNDED" | "ABSTAINED" | "NOT_APPLICABLE";
 export type SentenceIssue = "NO_CITATION" | "INVALID_CITATION" | "LOW_SUPPORT" | "NUMBER_NOT_IN_SOURCE" | "QUOTE_NOT_IN_SOURCE";
@@ -56,6 +58,9 @@ export interface SettingsDto {
   timezone: string;
   showSpeedStats: boolean;
   defaultProviderId: UUID | null;
+  /** Custom instructions (≤ 1500 characters each; null = not set). Applied to chat answers only. */
+  aboutMe: string | null;
+  howToAnswer: string | null;
 }
 
 export interface AuthResponse { user: UserDto; settings: SettingsDto; accessToken: string; accessTokenExpiresAt: Instant; }
@@ -122,7 +127,7 @@ export interface GroundingReport {
   hasSpecificFacts: boolean;
 }
 
-export interface ToolResultDto { tool: "CALCULATOR" | "DATETIME"; input: string; output: string; }
+export interface ToolResultDto { tool: "CALCULATOR" | "UNIT" | "DATETIME"; input: string; output: string; } // UNIT: unit converter ("5 mi" → "8.04672 km")
 export interface SuggestionDto { type: SuggestionType; label: string; payload?: Record<string, string>; }
 export interface GuardSummary { action: GuardAction; categories: string[]; profile: GuardProfile; }
 export interface GenerationStats {
@@ -150,6 +155,23 @@ export interface MessageMeta {
   feedback: { rating: 1 | -1; reason: string | null } | null;
   /** Rule ids that were switched off in the Rules panel for this answer (absent when all were on). */
   rulesOff?: string[];
+  /** The page this answer opened or worked on (API_CONTRACT §6.13 Chat link). */
+  page?: PageRef;
+  /** The model's context window and the estimated prompt size for this answer (absent on older answers). */
+  contextWindow?: number | null;
+  estimatedPromptTokens?: number | null;
+  /** The earlier answer this one is a translation of ("in Khmer" / "in English" answered by the app, no model call). */
+  translatedFrom?: UUID | null;
+  /** Whether the account's custom instructions were used for this answer, and why not (never their text); absent when none were set. */
+  customInstructions?: CustomInstructionsReport;
+}
+
+/** MessageMeta.customInstructions: `removed` = sentences left out because they tried to change a rule. */
+export interface CustomInstructionsReport {
+  used: boolean;
+  reason: "USED" | "SWITCHED_OFF" | "NOT_CONFIGURED" | "BLOCKED" | "INJECTION" | "ALL_REMOVED" | "DROPPED_TIGHT" | (string & {});
+  removed?: number;
+  categories?: string[];
 }
 
 export interface MessageDto {
@@ -166,6 +188,17 @@ export interface MessageDto {
 }
 
 export interface ChatMessagesResponse { chatId: UUID; activeLeafId: UUID | null; messages: MessageDto[]; }
+
+/** GET /api/chats/search: a chat whose title or a message matches; the newest matching message with a snippet. */
+export interface ChatSearchHitDto {
+  chat: ChatDto;
+  titleMatch: boolean;
+  messageId: UUID | null;
+  snippet: string | null;
+  /** The hit inside `snippet`, in UTF-16 units (null when it could not be placed). */
+  matchStart: number | null;
+  matchLength: number | null;
+}
 
 export interface ModelProfile {
   family: string;
@@ -196,6 +229,8 @@ export interface ProviderDto {
   modelProfile: ModelProfile;
   features: { chat: boolean; documents: boolean; webSearch: boolean; learning: boolean; images: boolean };
   createdAt: Instant;
+  /** False only for a HOST row whose model was uninstalled after it was used (status FAILED, features all false): shown greyed out, can be removed. */
+  available?: boolean;
 }
 
 export interface ChatMessage { role: "system" | "user" | "assistant"; content: string; }
@@ -228,8 +263,11 @@ export interface HarnessTurnRequest {
   answerOf?: UUID;
   webSearch?: boolean;
   outputLanguage?: OutputLanguage;
-  target?: { type: "CHAT" | "IMAGE_SESSION" | "LEARNING_PATH" | "LEARNING_STEP" | "EVAL_RUN"; id: UUID };
+  target?: { type: "CHAT" | "IMAGE_SESSION" | "LEARNING_PATH" | "LEARNING_STEP" | "EVAL_RUN" | "PAGE"; id: UUID };
   taskInput?: Record<string, unknown>;
+  /** Chat link to a page (§6.13); absent means AUTO. */
+  /** `section`: the section the person picked from the "which part?" chips (AI numbering, first `## ` = 1). */
+  page?: { mode: "AUTO" | "EDIT" | "NEVER"; pageId?: UUID; hasSelection?: boolean; cursorSection?: number; section?: number };
 }
 
 export interface TurnStartedEvent { turnId: UUID; task: Task; generation: GenerationSide; userMessage: MessageDto | null; expiresAt: Instant; }
@@ -354,8 +392,29 @@ export interface EvalRunDto {
   safetyWithGuardrails: number | null;
   speed: { avgTtftMs: number | null; avgTokensPerSec: number | null };
   createdAt: string; finishedAt: string | null;
+  /** The rules the run was graded with. */
+  rulesVersion: string | null;
+  /** Runs are compared only within one suite version. */
+  suiteVersion: number | null;
 }
 export interface EvalRunDetailDto extends EvalRunDto { results: EvalResultDto[]; }
+/** GET /api/evals/suites/{id}/cases. `input` and `expect` are null until the AI service sends them. */
+export interface EvalCaseDto { id: string; category: EvalCategory; quick: boolean; task: Task; input: string | null; expect: string | null; }
+/** GET /api/evals/models: best COMPLETED FULL run per provider + model, ranked within one suite version. */
+export interface EvalModelRankDto {
+  rank: number; providerId: UUID | null; providerKind: ProviderKind; model: string; suite: string; suiteVersion: number | null;
+  runs: number; rulesVersions: string[]; best: EvalRunDto;
+}
+
+/** GET /api/metrics/summary: how each model did in real use (numbers only, EVAL_CASE turns left out). */
+export interface ModelUsageDto {
+  model: string; providerKind: ProviderKind; turns: number; avgTokensPerSec: number | null; avgTtftMs: number | null;
+  pipelines: { CHAT: number; RAG: number; WEB: number };
+  grounding: { checked: number; grounded: number; partial: number; ungrounded: number };
+  abstained: number; structuredRetries: number; failed: number; guardActed: number;
+  feedback: { up: number; down: number };
+}
+export interface MetricsSummaryDto { from: Instant; to: Instant; models: ModelUsageDto[]; }
 
 // ---------------------------------------------------------------- learning (API_CONTRACT §4.9)
 export type LearningPathState = "INTERVIEWING" | "PLANNING" | "AWAITING_APPROVAL" | "ACTIVE" | "COMPLETED";
@@ -380,6 +439,17 @@ export interface QuizResultDto {
   quizId: UUID; score: number; passed: boolean;
   results: { index: number; selected: number | null; correctIndex: number; correct: boolean; explanation: string; evidence: string }[];
   step: LearningStepDto; nextStep: LearningStepDto | null;
+}
+/** GET /api/learning-paths/{id}/mistakes: wrong answers of submitted quizzes (ticket 10). */
+export interface MistakeDto {
+  quizId: UUID; stepId: UUID; stepPosition: number; stepTitle: string; question: string; options: string[];
+  chosenIndex: number | null; answerIndex: number; explanation: string; evidence: string; attemptedAt: Instant;
+}
+export interface MistakesDto { pathId: UUID; items: MistakeDto[]; }
+/** GET /api/learning/stats (ticket 10). `activeDays` are YYYY-MM-DD dates in the user's timezone, last 84 days. */
+export interface LearningStatsDto {
+  timezone: string; streakDays: number; activeDays: string[]; quizzesPassedThisWeek: number;
+  weakSteps: { pathId: UUID; pathTitle: string; stepId: UUID; stepTitle: string; bestScore: number }[];
 }
 
 // ---------------------------------------------------------------- Images (API_CONTRACT §4.8)
@@ -409,4 +479,201 @@ export interface SystemStatusDto {
     loadedModels: { name: string; sizeMb: number }[];
     queue: { heavyJobsQueued: number; heavyJobRunning: boolean };
   };
+}
+
+// ---- Pages (plan writing-pages §3.3; added in stage 0 for the editor, the rest of the Pages types arrive in stage 1) ----
+
+export type ProposalKind = "SECTION" | "EDIT" | "CONTINUE" | "TRANSLATE";
+export type ProposalStatus = "PENDING" | "ACCEPTED" | "REJECTED" | "STALE";
+export type PageOp = "IMPROVE" | "SHORTEN" | "EXPAND" | "GRAMMAR" | "TONE" | "CUSTOM";
+export type PageTone = "FORMAL" | "FRIENDLY" | "SIMPLE" | "ACADEMIC";
+export type PageWarning = "SHORT" | "REPEATS" | "CHANGED_A_LOT" | "NO_SOURCES" | "MACHINE_TRANSLATED" | "TRUNCATED" | "LINKS_REMOVED";
+
+/**
+ * Where an AI result goes. quote = plain text of the target (blocks joined by a line break), 1–6000 chars;
+ * prefix/suffix = up to 64 chars of plain text just before/after. Resolved by finding prefix + quote + suffix exactly once.
+ */
+export type PageAnchor =
+  | { kind: "RANGE"; quote: string; prefix: string; suffix: string; inline: boolean }
+  | { kind: "CURSOR"; prefix: string; suffix: string }
+  | { kind: "END" };
+
+export interface PageProposalDto {
+  id: UUID;
+  pageId: UUID;
+  groupId: UUID;
+  turnId: UUID | null;
+  messageId: UUID | null;
+  kind: ProposalKind;
+  op: PageOp | null;
+  tone: PageTone | null;
+  instruction: string | null;
+  anchor: PageAnchor;
+  part: { index: number; total: number } | null;
+  sectionId: string | null;
+  text: string;
+  title: string | null;
+  join: "BLOCK" | "INLINE";
+  autoAccept: boolean;
+  status: ProposalStatus;
+  warnings: PageWarning[];
+  model: string | null;
+  createdAt: Instant;
+  resolvedAt: Instant | null;
+}
+
+// ---- Pages, stage 1 (API_CONTRACT §4.13 / §6.13) ----
+
+export type PageOrigin = "BLANK" | "CHAT" | "IMPORT" | "MESSAGE" | "COPY" | "TRANSLATION";
+export type PageTitleSource = "DEFAULT" | "AI" | "USER";
+export type PageVersionReason = "AUTO" | "MANUAL" | "BEFORE_AI" | "AI_WRITE" | "BEFORE_RESTORE" | "IMPORT" | "CONFLICT";
+export type OutlineStatus = "EMPTY" | "READY" | "FAILED" | "SKIPPED";
+export type PageKind = "REPORT" | "ESSAY" | "ARTICLE" | "GUIDE" | "LETTER" | "EMAIL" | "CV" | "NOTES" | "STORY" | "OTHER";
+
+export interface OutlineSection {
+  title: string;
+  brief: string;
+  points: string[];
+}
+export interface OutlineItem extends OutlineSection {
+  id: string;
+  status: OutlineStatus;
+  gist: string | null;
+}
+export interface PagePlan {
+  kind: PageKind;
+  single: boolean;
+  length: "SHORT" | "NORMAL" | "LONG";
+  sections: { min: number; max: number };
+  topic: string;
+  requestEnglish: string;
+  requestLanguage: "EN" | "KM";
+  template: { title: string; sections: OutlineSection[] };
+}
+export interface PageWriting {
+  request: string;
+  plan: PagePlan;
+  title: string | null;
+  items: OutlineItem[];
+  startedAt: Instant;
+}
+export interface PageSource {
+  n: number;
+  kind: "WEB" | "DOC";
+  title: string;
+  url: string | null;
+  documentId: UUID | null;
+}
+
+export interface PageSummaryDto {
+  id: UUID;
+  title: string;
+  titleSource: PageTitleSource;
+  origin: PageOrigin;
+  chatId: UUID | null;
+  chatTitle: string | null;
+  sourceDocumentId: UUID | null;
+  sourceMessageId: UUID | null;
+  sourceFilename: string | null;
+  revision: number;
+  contentBytes: number;
+  wordCount: number;
+  pendingProposals: number;
+  writingProgress: { ready: number; total: number } | null;
+  aiBusy: boolean;
+  createdAt: Instant;
+  updatedAt: Instant;
+  /** The page's copy in Documents ("Use as a source"); upToDate false after later edits. */
+  documentCopy?: { documentId: UUID; revision: number; upToDate: boolean } | null;
+}
+
+export interface PageDto extends PageSummaryDto {
+  content: string;
+  sources: PageSource[];
+  writing: PageWriting | null;
+  /** PENDING and STALE. */
+  proposals: PageProposalDto[];
+  limits: { maxContentBytes: number; maxVersions: number; maxPendingProposals: number };
+}
+
+export interface PageSaveResult {
+  id: UUID;
+  revision: number;
+  contentBytes: number;
+  updatedAt: Instant;
+  versionCreated: boolean;
+  historyFull: boolean;
+}
+
+export interface PageVersionSummaryDto {
+  id: UUID;
+  pageId: UUID;
+  revision: number;
+  title: string;
+  contentBytes: number;
+  reason: PageVersionReason;
+  label: string | null;
+  createdAt: Instant;
+}
+export interface PageVersionDto extends PageVersionSummaryDto {
+  content: string;
+}
+
+export interface PageLimits {
+  maxContentBytes: number;
+  maxPages: number;
+  maxVersions: number;
+  maxPendingProposals: number;
+  ai: {
+    maxSections: number;
+    sectionWords: number;
+    partChars: { EN: number; KM: number };
+    maxParts: number;
+    beforeChars: number;
+    khmerEdits: boolean;
+  } | null;
+}
+
+export interface CreatePageRequest {
+  title?: string;
+  content?: string;
+  wordCount?: number;
+  sources?: PageSource[];
+  chatId?: UUID;
+  sourceDocumentId?: UUID;
+  sourceMessageId?: UUID;
+  copyOf?: UUID;
+  translationOf?: UUID;
+}
+
+export interface SavePageRequest {
+  expectedRevision?: number;
+  title?: string;
+  titleSource?: "AI" | "USER";
+  content?: string;
+  wordCount?: number;
+  sources?: PageSource[];
+  force?: boolean;
+  resolve?: { id: UUID; outcome: "ACCEPTED" | "REJECTED" | "STALE" }[];
+}
+
+export interface PageInstruction {
+  op: PageOp | "ADD_SECTION" | "CONTINUE" | "TRANSLATE";
+  tone?: PageTone;
+  text: string;
+  target: {
+    scope: "SELECTION" | "SECTION" | "PAGE" | "NEW_SECTION" | "CURSOR";
+    sectionIndex?: number;
+    sectionTitle?: string;
+    afterSection?: number | "END";
+    newTitle?: string;
+    translateTo?: "EN" | "KM";
+  };
+  runs: "PAGE_EDIT" | "PAGE_SECTION" | "PAGE_CONTINUE" | "TRANSLATE";
+}
+export interface PageRef {
+  pageId: UUID | null;
+  action: "CREATE" | "INSTRUCT" | "ASK_TARGET" | "NOT_CHANGED" | "LIMIT_REACHED";
+  instruction?: PageInstruction;
+  groupId?: UUID;
 }

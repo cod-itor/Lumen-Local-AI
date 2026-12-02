@@ -6,6 +6,7 @@ import { setupErrorOf, setupErrorText, useFeatureText } from "@/components/app/s
 import { useMessages } from "@/i18n/provider";
 import { api, ApiError, apiFetch, jobRefusal, refusalOf } from "@/lib/api";
 import { readSse } from "@/lib/sse";
+import { errorText } from "@/lib/error-text";
 import { useFeature, useOptionalStatus, type FeatureState } from "@/lib/status";
 import type { ChatDto, DocumentDto, ErrorEvent, JobDto, PageResponse, UploadResponse } from "@/types/api";
 import type { FileKind, Material } from "@/types/documents";
@@ -90,6 +91,16 @@ export function DocumentsProvider({ children }: { children: ReactNode }) {
     return () => {
       alive = false;
     };
+  }, []);
+
+  // A document made elsewhere in this tab (a page copied to Documents): put it in the list; the poll below follows it.
+  useEffect(() => {
+    const on = (e: Event) => {
+      const d = (e as CustomEvent<DocumentDto>).detail;
+      if (d?.id) setDocuments((list) => [d, ...list.filter((x) => x.id !== d.id)]);
+    };
+    window.addEventListener(DOCUMENT_ADDED, on);
+    return () => window.removeEventListener(DOCUMENT_ADDED, on);
   }, []);
 
   const refreshOne = useCallback(async (id: string) => {
@@ -180,7 +191,8 @@ export function DocumentsProvider({ children }: { children: ReactNode }) {
         router.push(`/documents/${r.document.id}`);
       } catch (e) {
         const code = uploadErrorCode(e) as keyof typeof lib.errors;
-        setNotice(setupErrorOf(msgs.app.setup, e, status) ?? lib.errors[code] ?? lib.errors.GENERIC);
+        // The upload's own texts first (size, type, storage), then the plain text of any other code.
+        setNotice(setupErrorOf(msgs.app.setup, e, status) ?? lib.errors[code] ?? errorText(msgs.app, e, status));
       } finally {
         setUploading(null);
       }
@@ -245,6 +257,9 @@ export function DocumentsProvider({ children }: { children: ReactNode }) {
     </Ctx.Provider>
   );
 }
+
+/** Window event with a DocumentDto: a document was made outside the Documents tab (Pages → "Use as a source"). */
+export const DOCUMENT_ADDED = "lumen:document-added";
 
 export function useDocuments() {
   const ctx = useContext(Ctx);

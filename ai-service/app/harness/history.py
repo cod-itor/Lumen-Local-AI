@@ -25,8 +25,14 @@ def cut(text: str, max_chars: int) -> str:
     return text[: max_chars - tail] + " … " + text[-tail:]
 
 
-def prepare_history(history: list[dict[str, str]], pipeline: str, harness: dict[str, Any]) -> list[dict[str, str]]:
-    """Clean, cut and cap; returns complete user/assistant pairs, oldest first."""
+def prepare_history(
+    history: list[dict[str, str]], pipeline: str, harness: dict[str, Any], *, stand_alone: bool = False
+) -> list[dict[str, str]]:
+    """Clean, cut and cap; returns complete user/assistant pairs, oldest first. A pair whose answer repeats the answer
+    before it (a translation of it: "in khmer" keeps the English original) is sent once. `stand_alone`: the message
+    is a new question that neither continues nor points back at the chat, so the cap is
+    budgets.historyStandAloneMaxMessages (an earlier topic's answers made llama3.2 mix Java facts into "what is
+    python")."""
     b = harness["budgets"]
     out: list[dict[str, str]] = []
     for m in history:
@@ -42,10 +48,13 @@ def prepare_history(history: list[dict[str, str]], pipeline: str, harness: dict[
     i = 0
     while i + 1 < len(out):
         if out[i]["role"] == "user" and out[i + 1]["role"] == "assistant":
-            pairs += [out[i], out[i + 1]]
+            if not (pairs and pairs[-1]["content"] == out[i + 1]["content"]):
+                pairs += [out[i], out[i + 1]]
             i += 2
         else:
             i += 1
     cap = int(b["historyMaxMessages"].get(pipeline, 4))
+    if stand_alone:
+        cap = min(cap, int((b.get("historyStandAloneMaxMessages") or {}).get(pipeline, cap)))
     cap -= cap % 2
     return pairs[-cap:] if cap > 0 else []

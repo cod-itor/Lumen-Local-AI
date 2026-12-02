@@ -66,6 +66,21 @@ public class TurnOutcomeService {
 
     /** FAILED / EXPIRED / CANCELLED. MESSAGE turns have no side effects beyond metrics. */
     public void onTerminal(UUID turnId) {
+        taskEffects(turnId);
+        try {
+            TransactionTemplate own = new TransactionTemplate(txManager);
+            own.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+            own.executeWithoutResult(s -> write(turnId, null, null, null));
+        } catch (RuntimeException e) {
+            log.warn("onTerminal failed for turn {}", turnId, e);
+        }
+    }
+
+    /**
+     * The task handler's side effects of a terminal turn only (own transaction). Used directly for a task turn that
+     * ends BLOCKED, whose metrics are written separately (a PAGE_SECTION item becomes FAILED, API_CONTRACT §6.13).
+     */
+    public void taskEffects(UUID turnId) {
         try {
             TransactionTemplate own = new TransactionTemplate(txManager);
             own.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
@@ -77,13 +92,6 @@ public class TurnOutcomeService {
             });
         } catch (RuntimeException e) {
             log.warn("task side effects failed for turn {}", turnId, e);
-        }
-        try {
-            TransactionTemplate own = new TransactionTemplate(txManager);
-            own.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
-            own.executeWithoutResult(s -> write(turnId, null, null, null));
-        } catch (RuntimeException e) {
-            log.warn("onTerminal failed for turn {}", turnId, e);
         }
     }
 

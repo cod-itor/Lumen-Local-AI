@@ -38,7 +38,8 @@ class DocumentUploadFeatureTest {
     private final FileStorage storage = mock(FileStorage.class);
     private final AiServiceClient ai = mock(AiServiceClient.class);
     private final DocumentServiceImpl service = new DocumentServiceImpl(documents, images, jobs, jobService, storage,
-            props(), ai, new AiFeatures(ai), mock(JdbcTemplate.class), noTx(), JSON);
+            props(), ai, new AiFeatures(ai), mock(JdbcTemplate.class), noTx(), JSON,
+            mock(com.learnai.repository.PageDocRepository.class));
 
     private final MockMultipartFile notes = new MockMultipartFile("file", "notes.txt", "text/plain",
             "Plants make food from sunlight.".getBytes(StandardCharsets.UTF_8));

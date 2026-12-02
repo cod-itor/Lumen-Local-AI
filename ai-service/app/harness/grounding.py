@@ -38,6 +38,7 @@ class Source:
     windows: list[set[str]] = field(default_factory=list)
     numbers: set[str] = field(default_factory=set)
     norm: str = ""
+    sentences: list[str] = field(default_factory=list)
 
 
 def _prepare_source(n: int, text: str, emb: list[float] | None, cfg: dict[str, Any]) -> Source:
@@ -49,7 +50,58 @@ def _prepare_source(n: int, text: str, emb: list[float] | None, cfg: dict[str, A
     for word, value in (cfg.get("numberWords") or {}).items():
         if re.search(rf"\b{word}\b", text, re.IGNORECASE):
             nums.add(str(value))
-    return Source(n=n, text=text, embedding=emb, windows=windows, numbers=nums, norm=_norm_quote(text))
+    return Source(n=n, text=text, embedding=emb, windows=windows, numbers=nums, norm=_norm_quote(text), sentences=sents)
+
+
+_NAME = re.compile(r"[A-Za-z][\w'-]*")
+
+
+def _stems(text: str, size: int) -> set[str]:
+    return {w[:size] for w in content_words(text) if not w[0].isdigit()}
+
+
+def _names(text: str) -> set[str]:
+    """Capitalised words after the first one: the names a supporting sentence must also carry."""
+    toks = _NAME.findall(text)
+    return {w.casefold() for i, w in enumerate(toks) if i > 0 and w[0].isupper()}
+
+
+def _sentence_numbers(text: str, cfg: dict[str, Any]) -> set[str]:
+    nums = numbers(text)
+    for word, value in (cfg.get("numberWords") or {}).items():
+        if re.search(rf"\b{word}\b", text, re.IGNORECASE):
+            nums.add(str(value))
+    return nums
+
+
+def _sentence_support(p: str, src: Source, cfg: dict[str, Any]) -> float:
+    """Item 2 (entailment-lite): the stem share of the best single source sentence that carries every number and
+    every name of the answer sentence and agrees on negation; 0.0 when none does. Tried only when the window
+    lexical and semantic scores both fail. Rules: rules/harness.yaml → grounding.sentenceSupport."""
+    sc = cfg.get("sentenceSupport") or {}
+    if not sc.get("enabled", False):
+        return 0.0
+    size = int(sc.get("stemLength", 5))
+    st = _stems(p, size)
+    if len(st) < int(sc.get("minStems", 3)):
+        return 0.0
+    neg_words = {str(w).casefold() for w in sc.get("negationWords") or []}
+
+    def negated(t: str) -> bool:
+        return any(w.casefold() in neg_words or w.casefold().endswith("n't") for w in _NAME.findall(t))
+
+    nums, names, neg = _sentence_numbers(p, cfg), _names(p), negated(p)
+    best = 0.0
+    for sent in src.sentences:
+        sp = plain(sent)
+        if nums - _sentence_numbers(sp, cfg):
+            continue
+        if names - {w.casefold() for w in _NAME.findall(sp)}:
+            continue
+        if negated(sp) != neg:
+            continue
+        best = max(best, len(st & _stems(sp, size)) / len(st))
+    return best if best >= float(sc.get("minStemShare", 0.6)) else 0.0
 
 
 def _norm_quote(s: str) -> str:
@@ -135,6 +187,18 @@ def _with_citation(sentence: str, ns: list[int]) -> str:
     return body[: m.start()] + tag + m.group(1) if m else body + tag
 
 
+def _keep_cites(sentence: str, keep: list[int]) -> str:
+    """Each citation of the sentence keeps only `keep` (in place); one left empty goes with the space before it."""
+
+    def fix(m: re.Match[str]) -> str:
+        ns = [n for n in _numbers(m.group(1)) if n in keep]
+        return f"[{', '.join(map(str, ns))}]" if ns else ""
+
+    out = CITATION.sub(fix, sentence)
+    out = re.sub(r"[ \t]+([.,!?;:])", r"\1", re.sub(r"[ \t]{2,}", " ", out))
+    return out if CITATION.search(out) else _with_citation(out, keep)
+
+
 async def verify(
     text: str,
     sources: list[dict[str, Any]],
@@ -178,6 +242,11 @@ async def verify(
             sem = dot(sent_vecs[i], src.embedding) if i in sent_vecs and src.embedding else 0.0
             if lex >= lex_t or sem >= sem_t:
                 support[src.n] = max(lex / lex_t, sem / sem_t)
+        if not support:  # entailment-lite: one source sentence with the same stems, numbers, names and negation
+            for src in srcs:
+                share = _sentence_support(p, src, cfg)
+                if share:
+                    support[src.n] = share
         issue: str | None = None
         supported = False
         final_cites = cited
@@ -201,9 +270,16 @@ async def verify(
         else:
             issue = "NO_CITATION"
 
+        nums = numbers(p)
+        if nums and len(final_cites) > 1 and cfg.get("citationsHoldNumbers", True):
+            # live 2026-12-02: "including [1] and [2], which both cite … 4,350 kilometers" where [1] gives 4,909 km.
+            # A cited source holding none of the sentence's numbers, while another cited one holds them, loses its [n].
+            holders = [n for n in final_cites if any(x in src.numbers for src in srcs if src.n == n for x in nums)]
+            if holders and len(holders) < len(final_cites):
+                final_cites, issue = holders, issue or "INVALID_CITATION"
+                new_sentences[i] = _keep_cites(new_sentences[i], final_cites)
         backing = [src for src in srcs if src.n in (final_cites or list(support))]
         if supported:
-            nums = numbers(p)
             if nums and not all(any(n in src.numbers for src in backing) for n in nums):
                 supported, issue, issues_hard = False, "NUMBER_NOT_IN_SOURCE", True
         if supported:
@@ -225,6 +301,9 @@ async def verify(
         if new_sentences[i] != sentences[i]:
             a, b = spans[i]
             out = out[:a] + new_sentences[i] + out[b:]
+
+    if cfg.get("listItemCite", True) and not CITATION.search(out):
+        out = _cite_list_items(out, srcs)
 
     n_fact = len(factual)
     n_ok = sum(1 for r in reports.values() if r["supported"])
@@ -264,3 +343,87 @@ def is_abstain(text: str, abstain_text: str | None, markers: list[str]) -> bool:
         return True
     plain_text = BULLET.sub("", text)
     return len(plain_text.split()) <= 25 and any(_norm_quote(m) in t for m in markers)
+
+
+_ITEM_LINE = re.compile(r"^(\s*(?:[-*+•]|\d{1,3}[.)])\s+)(.+?)\s*$")
+
+
+def _cite_list_items(text: str, srcs: list[Source]) -> str:
+    """A list of short items ("- Solar energy") is not checked sentence by sentence (too few words), so a WEB/RAG
+    answer made only of them carried no [n] (owner QA 2026-12-02, "list 5 renewable energy sources"). Each item whose
+    content words all stand in one source window gets that source's number (the first such source)."""
+    lines = text.split("\n")
+    fence = False
+    for i, line in enumerate(lines):
+        if line.lstrip().startswith(("```", "~~~")):
+            fence = not fence
+            continue
+        m = None if fence else _ITEM_LINE.match(line)
+        if not m:
+            continue
+        words = content_words(plain(m.group(2)))
+        if not words:
+            continue
+        n = next((src.n for src in sorted(srcs, key=lambda x: x.n) if any(words <= w for w in src.windows)), None)
+        if n is not None:
+            body = m.group(2)
+            lines[i] = m.group(1) + _with_citation(body, [n]) if body[-1:] in ".!?" else f"{m.group(1)}{body} [{n}]"
+    return "\n".join(lines)
+
+
+_SENT_SPLIT = re.compile(r"(?<=[.!?])\s+")
+_JOINER = re.compile(r"^\W*(?:(?:but|however|though|still|nevertheless|instead)\b\W*)?", re.I)
+_MD_MARKS = re.compile(r"[#*_>`|\-]+|\[\d+(?:\s*,\s*\d+)*\]")
+
+
+def _abstain_rx(abstain_text: str) -> re.Pattern[str] | None:
+    words = [w for w in re.split(r"\W+", abstain_text) if w]
+    return re.compile(r"\W{1,3}".join(map(re.escape, words)) + r"\W{0,2}", re.I) if words else None
+
+
+def has_abstain_sentence(text: str, abstain_text: str | None) -> bool:
+    rx = _abstain_rx(abstain_text or "")
+    return bool(rx and rx.search(text))
+
+
+def drop_abstain(text: str, abstain_text: str | None, talk: list[re.Pattern[str]], min_words: int) -> str | None:
+    """F10a: an answer with the abstain sentence written into it ("I couldn't find this in the search results.
+    ## Why …"). The answer without that sentence — and without sentences that only say the sources lack something —
+    when at least `min_words` words of it are left; None when it is not a real answer (then the turn abstains).
+    Owner QA 2026-12-02: a turn answers or abstains, never both. Code blocks are never touched."""
+    rx = _abstain_rx(abstain_text or "")
+    if rx is None or not rx.search(text):
+        return None
+    out: list[str] = []
+    fence = False
+    for line in text.split("\n"):
+        if line.lstrip().startswith(("```", "~~~")):
+            fence = not fence
+        if fence or line.lstrip().startswith(("```", "~~~")):
+            out.append(line)
+            continue
+        lead = re.match(r"^(\s*(?:[-*+•>]|\d{1,3}[.)])?\s*)", line).group(1)  # type: ignore[union-attr]
+        kept: list[str] = []
+        changed = False
+        for sent in _SENT_SPLIT.split(line[len(lead) :]):
+            if rx.search(sent):
+                changed = True
+                rest = _JOINER.sub("", rx.sub(" ", sent)).strip()
+                if len(rest.split()) >= 4:  # "I couldn't find this …, but X" → "X"
+                    kept.append(rest[0].upper() + rest[1:])
+                continue
+            if any(p.search(sent) for p in talk):
+                changed = True
+                continue
+            kept.append(sent)
+        if not changed:
+            out.append(line)
+        elif kept:
+            out.append(lead + " ".join(kept))
+    while out and (not out[0].strip() or re.match(r"^\s{0,3}#{1,6}\s", out[0])):
+        out.pop(0)  # the answer starts with the answer, not with a heading that stood under the abstain sentence
+    rest_text = "\n".join(out).strip()
+    rest_text = re.sub(r"\n{3,}", "\n\n", rest_text)
+    if len(_MD_MARKS.sub(" ", rest_text).split()) < min_words:
+        return None
+    return rest_text

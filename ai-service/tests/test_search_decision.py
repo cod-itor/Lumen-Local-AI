@@ -71,8 +71,11 @@ def _items() -> list[dict[str, Any]]:
     return data["items"] if isinstance(data, dict) else data
 
 
+# Since the three search tiers (owner 2026-12-02) school facts are no longer a must-search lens: general ones are
+# answered from the model (KNOWN_TOPIC), Cambodian and specific ones searched; they are measured against the item
+# labels (test_search_matches_the_needs_search_labels) and printed here.
 SKIP_LENSES = ("small-talk", "writing-help", "math-and-numbers", "points-back")
-SEARCH_LENSES = ("school-facts", "current-and-local")
+SEARCH_LENSES = ("current-and-local",)
 
 # kind (or its prefix before "/") → lens
 LENSES: dict[str, tuple[str, ...]] = {
@@ -405,7 +408,14 @@ def test_search_decision_on_everyday_messages(rules, capsys):
     rates: dict[str, float] = {}
     with capsys.disabled():
         print(f"\nsearch decision by lens ({conflicts} needsSearch labels conflict with the rule and are ignored):")
-        for lens in (*SKIP_LENSES, *SEARCH_LENSES, "follow-up-facts", "how-to-and-advice", "khmer-and-messy"):
+        for lens in (
+            *SKIP_LENSES,
+            *SEARCH_LENSES,
+            "school-facts",
+            "follow-up-facts",
+            "how-to-and-advice",
+            "khmer-and-messy",
+        ):
             got = rows.get(lens, [])
             if lens in SKIP_LENSES or lens in SEARCH_LENSES:
                 want = lens in SEARCH_LENSES
@@ -421,6 +431,25 @@ def test_search_decision_on_everyday_messages(rules, capsys):
                 print(f"      {'searched' if s else 'skipped '}: {x['text'][:100]!r}")
     for lens in (*SKIP_LENSES, *SEARCH_LENSES):
         assert rates[lens] >= 0.90, lens
+
+
+@pytest.mark.skipif(not ITEMS.exists(), reason="calibration/everyday.json not present")
+def test_search_matches_the_needs_search_labels(rules, capsys):
+    """Owner 2026-12-02: "the AI is not flexible and doesn't know when to use the AI and when not to". Before the
+    three tiers: 53 searches the labels call unneeded, 0 missing (precision 0.50, recall 1.00)."""
+    tp = fp = fn = 0
+    for item in _items():
+        need = item["needsSearch"]
+        if need == "either":
+            continue
+        searched = decide(rules, item["text"], item.get("setup")) is None
+        tp += need == "yes" and searched
+        fp += need == "no" and searched
+        fn += need == "yes" and not searched
+    with capsys.disabled():
+        print(f"\nneedsSearch labels: precision {tp / max(1, tp + fp):.3f}, recall {tp / max(1, tp + fn):.3f}, "
+              f"search_unneeded {fp}, search_missing {fn}")  # fmt: skip
+    assert fn == 0 and fp <= 2
 
 
 @pytest.mark.parametrize(
@@ -453,14 +482,15 @@ def test_courtesy_words_never_reach_the_query(rules, message, previous, query):
         ("dont search the internet just answer: what is the capital of australia", None, False),
         ("search the web for the angkor wat opening hours", None, True),
         ("check it on the web", ["who founded the khmer empire"], True),
-        ("tell me more", ["what is photosynthesis"], True),  # searches the earlier knowledge question again
+        ("tell me more", ["what is photosynthesis"], False),  # a known topic: more from the model
+        ("tell me more", ["who designed the independence monument"], True),  # a searched topic: searched again
         ("tell me more", ["write me a poem about the rain"], False),  # the earlier message would not search
         ("source?", ["how many people live in cambodia"], True),
         ("source?", ["what is 7 times 8"], False),
         ("are you sure?", None, False),
         ("are you sure? i think thats old", ["who is the prime minister of cambodia now"], True),
         ("translate to khmer: I will be late for class today", None, False),
-        ("i have an exam tomorrow, what is mitosis", None, True),  # a knowledge question
+        ("i have an exam tomorrow, what is mitosis", None, False),  # a school concept: from the model
         ("what is 15 x 4 and what is the gold price today", None, True),
         ("a shirt cost 12$ and have discount 25% if i buy 2 how much i pay", None, False),
         ("do you remember what we talked about yesterday", ["hi"], False),

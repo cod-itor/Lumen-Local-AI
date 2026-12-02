@@ -1,7 +1,7 @@
 "use client";
 
 import { useSyncExternalStore } from "react";
-import { api } from "@/lib/api";
+import { api, ApiError } from "@/lib/api";
 import { runTask } from "@/lib/harness/runTask";
 import type { EvalMode, EvalResultDto, EvalRunDetailDto, EvalRunDto, ProviderDto } from "@/types/api";
 
@@ -19,6 +19,7 @@ export type RunnerState = {
   modelProgress: number | null;
   done: number;
   total: number;
+  /** An error code (API_CONTRACT §3.2 or a turn-stream code); shown with lib/error-text codeText. */
   lastError: string | null;
 };
 
@@ -98,7 +99,8 @@ async function loop(runId: string, provider: ProviderDto) {
       set({ done: detail.results.length });
     }
   } catch (e) {
-    set({ lastError: e instanceof Error ? e.message : String(e) });
+    // A code only (the page turns it into plain words): never the server's own English message.
+    set({ lastError: e instanceof ApiError ? e.code : e instanceof TypeError ? "NETWORK_ERROR" : "GENERIC" });
   } finally {
     if (abort === ctrl) abort = null;
     set({ running: false, current: null, stage: null, modelProgress: null });

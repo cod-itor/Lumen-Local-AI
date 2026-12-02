@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Composer } from "@/components/app/composer";
 import { ShellRightPanel } from "@/components/app/right-panel";
-import { FeatureNotice, ModelNotice, modelNoticeText, setupErrorOf } from "@/components/app/setup-notice";
+import { FeatureNotice, ModelNotice, modelNoticeText } from "@/components/app/setup-notice";
 import { LiveChatThread } from "@/components/chat/live-chat-thread";
 import { format } from "@/i18n/messages";
 import { useMessages } from "@/i18n/provider";
@@ -15,6 +15,7 @@ import { chatFor, fileKind, toMaterial, useDocuments } from "@/lib/documents";
 import { clearDocsQuestion, peekDocsQuestion } from "@/lib/docs-handoff";
 import { setPendingPrompt } from "@/lib/harness/pending";
 import { useOptionalStatus } from "@/lib/status";
+import { errorText } from "@/lib/error-text";
 import { cn } from "@/lib/utils";
 import type { ChatDto, DocumentDto, SourceDto } from "@/types/api";
 import { FileViewer, type ViewerFocus } from "./file-viewer";
@@ -75,7 +76,7 @@ export function DocumentWorkspace({
       const updated = await api.patch<ChatDto>(`/api/chats/${chat.id}`, { documentIds: ids });
       docs.touchChat(updated);
     } catch (e) {
-      setError(e instanceof ApiError ? e.message : m.library.errors.GENERIC);
+      setError(errorText(msgs.app, e, status));
     }
   };
 
@@ -129,7 +130,7 @@ export function DocumentWorkspace({
     } catch (e) {
       // Nothing was saved: give the text back and say why in our own words.
       if (e instanceof ApiError && e.code === "FEATURE_UNAVAILABLE") void status?.refresh();
-      setError(setupErrorOf(msgs.app.setup, e, status) ?? m.library.errors.GENERIC);
+      setError(errorText(msgs.app, e, status));
       setRestore({ text, key: Date.now() });
     }
   };

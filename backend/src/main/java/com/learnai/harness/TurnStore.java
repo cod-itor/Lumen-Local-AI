@@ -51,10 +51,26 @@ public class TurnStore {
     /**
      * What the MESSAGE task handler saves (from finalize, or from a prepare-time blocked/abstained event).
      * `rulesOff`: the rule ids finalize reports off for this turn; null → prepare_context.rulesOff.
+     * `page`: MessageMeta.page set by the prepare `page` event; null → derived from the request and the context.
      */
     public record MessageResult(String content, String originalContent, JsonNode translations, MessageStatus status,
                                 JsonNode guard, JsonNode grounding, JsonNode suggestions, JsonNode stats,
-                                String finishReason, JsonNode rulesOff) {}
+                                String finishReason, JsonNode rulesOff, JsonNode page, UUID translatedFrom) {
+
+        public MessageResult(String content, String originalContent, JsonNode translations, MessageStatus status,
+                             JsonNode guard, JsonNode grounding, JsonNode suggestions, JsonNode stats,
+                             String finishReason, JsonNode rulesOff, JsonNode page) {
+            this(content, originalContent, translations, status, guard, grounding, suggestions, stats, finishReason,
+                    rulesOff, page, null);
+        }
+
+        public MessageResult(String content, String originalContent, JsonNode translations, MessageStatus status,
+                             JsonNode guard, JsonNode grounding, JsonNode suggestions, JsonNode stats,
+                             String finishReason, JsonNode rulesOff) {
+            this(content, originalContent, translations, status, guard, grounding, suggestions, stats, finishReason,
+                    rulesOff, null);
+        }
+    }
 
     private final HarnessTurnRepository turns;
     private final ChatRepository chats;
@@ -93,7 +109,8 @@ public class TurnStore {
             } else {
                 parent = chat.getActiveLeafId();
             }
-            user = messages.save(Message.builder().chatId(chat.getId()).parentId(parent).role(MessageRole.USER)
+            // Flushed so createdAt (set on INSERT) is in the `turn` event's userMessage.
+            user = messages.saveAndFlush(Message.builder().chatId(chat.getId()).parentId(parent).role(MessageRole.USER)
                     .content(text).translations(json.createObjectNode())
                     .meta(userMeta(outputLanguage)).build());
             chat.setActiveLeafId(user.getId());
@@ -253,14 +270,28 @@ public class TurnStore {
     @Transactional
     public MessageDto applyMessage(UUID turnId, Collection<TurnStatus> expected, TurnStatus terminal,
                                    MessageResult r, JsonNode contextOverride) {
+        return applyMessage(turnId, expected, terminal, contextOverride, t -> r);
+    }
+
+    /**
+     * The same, with the result made under the turn's row lock and in the same transaction: the prepare `page`
+     * event creates its page there, so a turn cancelled in between leaves no page behind (API_CONTRACT §6.13).
+     * An exception from {@code result} rolls everything back.
+     */
+    @Transactional
+    public MessageDto applyMessage(UUID turnId, Collection<TurnStatus> expected, TurnStatus terminal,
+                                   JsonNode contextOverride,
+                                   java.util.function.Function<HarnessTurn, MessageResult> result) {
         HarnessTurn t = turns.findForUpdate(turnId).orElseThrow();
         if (!expected.contains(t.getStatus())) return null;
+        MessageResult r = result.apply(t);
         JsonNode ctx = contextOverride != null ? contextOverride : t.getPrepareContext();
         if (contextOverride != null) t.setPrepareContext(contextOverride);
         Chat chat = chats.findForUpdate(t.getChatId()).orElseThrow();
         Message user = messages.findById(t.getUserMessageId()).orElseThrow();
 
-        Message a = messages.save(Message.builder().chatId(chat.getId()).parentId(user.getId())
+        // Flushed so createdAt (set on INSERT) is in the MessageDto sent with `done` / `blocked` / `abstained`.
+        Message a = messages.saveAndFlush(Message.builder().chatId(chat.getId()).parentId(user.getId())
                 .role(MessageRole.ASSISTANT).content(r.content()).originalContent(r.originalContent())
                 .translations(r.translations() == null || r.translations().isNull() ? json.createObjectNode()
                         : r.translations())
@@ -318,10 +349,41 @@ public class TurnStore {
                 : r.suggestions());
         m.set("stats", r.stats() == null ? json.nullNode() : stats(r.stats()));
         m.put("finishReason", r.finishReason());
+        // "How this answer was made" (feature 06): how full the model's context was, from the prepare context.
+        m.set("contextWindow", whole(ctx == null ? null : ctx.path("params").path("numCtx")));
+        m.set("estimatedPromptTokens", whole(ctx == null ? null : ctx.path("metrics").path("estimatedPromptTokens")));
         ArrayNode off = rulesOff(r.rulesOff() != null && r.rulesOff().isArray() ? r.rulesOff()
                 : ctx == null ? null : ctx.path("rulesOff"));
         if (!off.isEmpty()) m.set("rulesOff", off); // absent when every rule was on (API_CONTRACT MessageMeta)
+        JsonNode page = r.page() != null ? r.page() : pageRef(t, ctx);
+        if (page != null) m.set("page", page); // absent when the answer did nothing with pages
+        // Whether the account's custom instructions were used and why (never their text); absent when none were set.
+        JsonNode ci = ctx == null ? null : ctx.path("customInstructions");
+        if (ci != null && ci.isObject() && !"NONE".equals(ci.path("reason").asString(""))) {
+            m.set("customInstructions", ci.deepCopy());
+        }
+        // "in khmer" / "in english" on an earlier answer: the message it translates; absent otherwise.
+        if (r.translatedFrom() != null) m.put("translatedFrom", r.translatedFrom().toString());
         return m;
+    }
+
+    private JsonNode whole(JsonNode n) {
+        return n != null && n.isNumber() && n.asInt() > 0 ? json.getNodeFactory().numberNode(n.asInt()) : json.nullNode();
+    }
+
+    /**
+     * MessageMeta.page of a normal answer (§6.13 "Chat link"): NOT_CHANGED in EDIT mode; LIMIT_REACHED when the AI
+     * service says a page was wanted (`context.page.wanted`) but none could be opened.
+     */
+    private JsonNode pageRef(HarnessTurn t, JsonNode ctx) {
+        JsonNode link = t.getRequest() == null ? null : t.getRequest().path("page");
+        if (link != null && "EDIT".equals(link.path("mode").asString("")) && link.path("pageId").isString()) {
+            return json.createObjectNode().put("pageId", link.path("pageId").asString()).put("action", "NOT_CHANGED");
+        }
+        if (ctx != null && ctx.path("page").path("wanted").asBoolean(false)) {
+            return json.createObjectNode().putNull("pageId").put("action", "LIMIT_REACHED");
+        }
+        return null;
     }
 
     /** The rule ids that were off for an answer: strings only, each once. */

@@ -45,7 +45,7 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-/** The automatic "Host model" row follows what the AI service reports (easy setup can remove or change it). */
+/** One automatic HOST row per chat model installed on the host, as the AI service reports them. */
 class HostProviderSyncTest {
 
     private static final UUID USER = UUID.randomUUID();
@@ -62,8 +62,6 @@ class HostProviderSyncTest {
     @BeforeEach
     void inMemoryRepository() {
         when(repo.findByUserIdOrderByCreatedAtAsc(USER)).thenAnswer(i -> List.copyOf(rows));
-        when(repo.findByUserIdAndKind(USER, ProviderKind.HOST))
-                .thenAnswer(i -> rows.stream().filter(p -> p.getKind() == ProviderKind.HOST).findFirst());
         when(repo.findByIdAndUserId(any(), eq(USER)))
                 .thenAnswer(i -> rows.stream().filter(p -> p.getId().equals(i.getArgument(0))).findFirst());
         when(repo.findByUserIdAndDefaultProviderTrue(USER))
@@ -102,21 +100,136 @@ class HostProviderSyncTest {
         return list.stream().filter(d -> d.id().equals(p.getId())).findFirst().orElseThrow();
     }
 
+    private List<ModelProvider> hostRows() {
+        return rows.stream().filter(p -> p.getKind() == ProviderKind.HOST).toList();
+    }
+
     @Test
-    void hostRowFollowsANewHostModel() {
+    void everyInstalledChatModelGetsItsOwnRow() {
         ModelProvider host = row(ProviderKind.HOST, "llama3.2", true);
-        answers(ai, caps(HOST_ON_LLAMA, "qwen3.5:4b"));
+        answers(ai, caps(HOST_ON_LLAMA, "llama3.2", "qwen3.5:9b"));
 
-        ProviderDto d = dto(service.list(USER), host);
+        List<ProviderDto> list = service.list(USER);
 
-        assertThat(host.getModel()).isEqualTo("qwen3.5:4b");
-        assertThat(host.getModelProfile().path("family").asString()).isEqualTo("qwen3.5:4b");
-        assertThat(host.getStatus()).isEqualTo(ProviderStatus.UNTESTED);
-        assertThat(host.getLastTestMessage()).isNull();
-        assertThat(d.model()).isEqualTo("qwen3.5:4b");
-        assertThat(d.isDefault()).isTrue();
+        assertThat(hostRows()).extracting(ModelProvider::getModel).containsExactly("llama3.2", "qwen3.5:9b");
+        assertThat(host.getName()).isEqualTo("llama3.2"); // the old "Host model" row is renamed to its model
+        assertThat(host.isDefaultProvider()).isTrue();
+        ModelProvider qwen = hostRows().get(1);
+        assertThat(qwen.getName()).isEqualTo("qwen3.5:9b");
+        assertThat(qwen.isDefaultProvider()).isFalse();
+        assertThat(qwen.getModelProfile().path("family").asString()).isEqualTo("qwen3.5:9b"); // its own profile
+        ProviderDto d = dto(list, qwen);
+        assertThat(d.available()).isTrue();
         assertThat(d.features().chat()).isTrue();
-        assertThat(d.features().documents()).isTrue();
+        assertThat(d.status()).isEqualTo(ProviderStatus.UNTESTED);
+
+        service.list(USER); // nothing new: no second row, no second profile call
+        assertThat(hostRows()).hasSize(2);
+        verify(ai).profile("HOST", "qwen3.5:9b", null);
+    }
+
+    @Test
+    void aNewAccountGetsARowPerModelWithTheAiDefaultAsItsDefault() {
+        answers(ai, caps(HOST_ON_LLAMA, "llama3.2", "qwen3.5:9b"));
+
+        service.list(USER);
+
+        assertThat(hostRows()).extracting(ModelProvider::getModel).containsExactly("llama3.2", "qwen3.5:9b");
+        assertThat(rows.stream().filter(ModelProvider::isDefaultProvider)).extracting(ModelProvider::getModel)
+                .containsExactly("llama3.2");
+    }
+
+    @Test
+    void theLatestTagIsTheSameModel() {
+        ModelProvider host = row(ProviderKind.HOST, "llama3.2", true);
+        answers(ai, caps(HOST_ON_LLAMA, "llama3.2:latest"));
+
+        assertThat(dto(service.list(USER), host).available()).isTrue();
+        assertThat(hostRows()).containsExactly(host);
+        assertThat(service.forTurn(USER, host.getId())).isSameAs(host);
+    }
+
+    @Test
+    void aRemovedModelThatWasUsedIsKeptAsNotAvailable() {
+        ModelProvider llama = row(ProviderKind.HOST, "llama3.2", true);
+        ModelProvider qwen = row(ProviderKind.HOST, "qwen3.5:9b", false);
+        when(repo.hasHistory(llama.getId())).thenReturn(true);
+        answers(ai, caps(HOST_ON_LLAMA, "qwen3.5:9b"));
+
+        ProviderDto d = dto(service.list(USER), llama);
+
+        assertThat(rows).contains(llama);
+        assertThat(d.available()).isFalse();
+        assertThat(d.status()).isEqualTo(ProviderStatus.FAILED);
+        assertThat(d.features().chat()).isFalse();
+        assertThat(d.lastTestMessage()).startsWith("llama3.2 is not installed on this computer any more.");
+        assertThat(llama.getStatus()).isEqualTo(ProviderStatus.OK); // only the DTO says FAILED
+        assertThat(qwen.isDefaultProvider()).isTrue(); // the default moved to a model that can answer
+        assertThat(llama.isDefaultProvider()).isFalse();
+
+        Throwable refused = catchThrowable(() -> service.forTurn(USER, llama.getId()));
+        assertThat(refused).isInstanceOf(com.learnai.exception.ApiException.class).hasMessage(d.lastTestMessage());
+        assertThat(((com.learnai.exception.ApiException) refused).getCode()).isEqualTo("FEATURE_UNAVAILABLE");
+        assertThat(((com.learnai.exception.ApiException) refused).getDetails()).isEqualTo(
+                java.util.Map.of("feature", "hostChat", "reason", "notInstalled", "model", "llama3.2"));
+        assertThat(catchThrowable(() -> service.setDefault(USER, llama.getId())))
+                .isInstanceOf(com.learnai.exception.ApiException.class);
+        service.delete(USER, llama.getId()); // a row that cannot answer any more can be removed
+        assertThat(rows).doesNotContain(llama);
+        assertThat(((com.learnai.exception.ApiException) catchThrowable(() -> service.delete(USER, qwen.getId())))
+                .getCode()).isEqualTo("CANNOT_DELETE_HOST");
+    }
+
+    @Test
+    void aRemovedModelThatWasNeverUsedLosesItsRow() {
+        ModelProvider llama = row(ProviderKind.HOST, "llama3.2", false);
+        ModelProvider qwen = row(ProviderKind.HOST, "qwen3.5:9b", true);
+        answers(ai, caps(HOST_ON_LLAMA, "llama3.2"));
+
+        service.list(USER);
+
+        assertThat(rows).containsExactly(llama);
+        assertThat(llama.isDefaultProvider()).isTrue();
+        assertThat(qwen.isDefaultProvider()).isTrue(); // the deleted copy is untouched; the row is gone
+    }
+
+    @Test
+    void aTurnRunsTheModelOfItsOwnRow() {
+        ModelProvider llama = row(ProviderKind.HOST, "llama3.2", true);
+        ModelProvider qwen = row(ProviderKind.HOST, "qwen3.5:9b", false);
+        answers(ai, caps(HOST_ON_LLAMA, "llama3.2", "qwen3.5:9b"));
+
+        assertThat(service.forTurn(USER, qwen.getId())).isSameAs(qwen); // also what a Model Test run starts with
+        assertThat(service.forTurn(USER, llama.getId())).isSameAs(llama);
+        assertThat(qwen.getModel()).isEqualTo("qwen3.5:9b");
+    }
+
+    @Test
+    void anotherAccountCannotUseOrChangeTheseRows() {
+        ModelProvider qwen = row(ProviderKind.HOST, "qwen3.5:9b", true);
+        answers(ai, caps(HOST_ON_LLAMA, "llama3.2", "qwen3.5:9b"));
+        UUID other = UUID.randomUUID();
+
+        for (Runnable call : List.<Runnable>of(() -> service.forTurn(other, qwen.getId()),
+                () -> service.setDefault(other, qwen.getId()), () -> service.delete(other, qwen.getId()),
+                () -> service.test(other, qwen.getId()))) {
+            assertThat(((com.learnai.exception.ApiException) catchThrowable(call::run)).getStatus())
+                    .isEqualTo(HttpStatus.NOT_FOUND);
+        }
+        assertThat(rows).containsExactly(qwen);
+    }
+
+    @Test
+    void aHostRowKeepsItsModel() {
+        ModelProvider qwen = row(ProviderKind.HOST, "qwen3.5:9b", true);
+        answers(ai, caps(HOST_ON_LLAMA, "llama3.2", "qwen3.5:9b"));
+
+        assertThat(catchThrowable(() -> service.update(USER, qwen.getId(),
+                new UpdateProviderRequest(null, null, "llama3.2", null))))
+                .isInstanceOf(com.learnai.exception.ApiException.class);
+        service.update(USER, qwen.getId(), new UpdateProviderRequest("Qwen big", null, null, null));
+        assertThat(qwen.getName()).isEqualTo("Qwen big");
+        assertThat(qwen.getModel()).isEqualTo("qwen3.5:9b");
     }
 
     @Test
@@ -182,28 +295,6 @@ class HostProviderSyncTest {
 
         assertThat(host.isDefaultProvider()).isFalse();
         assertThat(browser.isDefaultProvider()).isTrue();
-    }
-
-    @Test
-    void followingTheHostModelChangesOnlyTheModelFieldsOfTheRowReadAgain() {
-        // A rename and a default change committed after the row was read: the stale copy must not be written back.
-        // (The lock itself needs a real database; this shows the row is read again and the stale one never saved.)
-        ModelProvider stale = row(ProviderKind.HOST, "llama3.2", true);
-        ModelProvider current = ModelProvider.builder().id(stale.getId()).userId(USER).kind(ProviderKind.HOST)
-                .name("My host").model("llama3.2").modelProfile(stale.getModelProfile())
-                .profileOverrides(JSON.createObjectNode()).defaultProvider(false).status(ProviderStatus.OK).build();
-        when(repo.findForUpdate(stale.getId())).thenReturn(java.util.Optional.of(current));
-        answers(ai, caps(HOST_ON_LLAMA, "qwen3.5:4b"));
-
-        ModelProvider used = service.forTurn(USER, stale.getId());
-
-        assertThat(used).isSameAs(current);
-        assertThat(current.getModel()).isEqualTo("qwen3.5:4b");
-        assertThat(current.getStatus()).isEqualTo(ProviderStatus.UNTESTED);
-        assertThat(current.getName()).isEqualTo("My host");
-        assertThat(current.isDefaultProvider()).isFalse();
-        verify(repo, never()).saveAndFlush(any());
-        verify(repo, never()).save(any());
     }
 
     /** The row as another request left it after `stale` was read; `findForUpdate` returns it from now on. */
@@ -376,7 +467,7 @@ class HostProviderSyncTest {
         }).when(repo).clearDefault(USER);
 
         service.list(USER);
-        assertThat(calls).startsWith("lock", "read");
+        assertThat(calls.subList(calls.indexOf("lock"), calls.size())).startsWith("lock", "read");
         calls.clear();
         create(false);
         assertThat(calls).startsWith("lock", "read");
@@ -404,7 +495,7 @@ class HostProviderSyncTest {
 
     @Test
     void theHostSyncCommitsInItsOwnTransaction() {
-        // Model Test start calls forTurn inside its own transaction; the HOST row must not stay locked through it.
+        // A caller's transaction (Model Test start) must not keep the user lock through its own AI calls.
         List<Integer> propagation = new ArrayList<>();
         ProviderServiceImpl recorded = new ProviderServiceImpl(repo, ai, new AiFeatures(ai), JSON,
                 new org.springframework.transaction.support.TransactionTemplate(
@@ -426,11 +517,12 @@ class HostProviderSyncTest {
                                 // nothing to roll back
                             }
                         }));
-        ModelProvider host = row(ProviderKind.HOST, "llama3.2", true);
-        answers(ai, caps(HOST_ON_LLAMA, "qwen3.5:4b"));
+        row(ProviderKind.HOST, "llama3.2", true);
+        answers(ai, caps(HOST_ON_LLAMA, "llama3.2", "qwen3.5:4b"));
 
-        assertThat(recorded.forTurn(USER, host.getId()).getModel()).isEqualTo("qwen3.5:4b");
-        assertThat(propagation).containsExactly(
+        recorded.list(USER);
+        assertThat(hostRows()).hasSize(2);
+        assertThat(propagation).first().isEqualTo(
                 org.springframework.transaction.TransactionDefinition.PROPAGATION_REQUIRES_NEW);
     }
 
@@ -613,14 +705,6 @@ class HostProviderSyncTest {
     }
 
     @Test
-    void aHostTurnUsesTheCurrentHostModel() {
-        ModelProvider host = row(ProviderKind.HOST, "llama3.2", true);
-        answers(ai, caps(HOST_ON_LLAMA, "qwen3.5:4b"));
-
-        assertThat(service.forTurn(USER, host.getId()).getModel()).isEqualTo("qwen3.5:4b");
-    }
-
-    @Test
     void otherProvidersAreNotCheckedForATurn() {
         ModelProvider browser = row(ProviderKind.BROWSER, "Qwen3.5-2B-q4f16_1-MLC", true);
         answers(ai, caps(HOST_OFF));
@@ -646,7 +730,7 @@ class HostProviderSyncTest {
     }
 
     private static UpdateSettingsRequest defaultProvider(UUID id) {
-        return new UpdateSettingsRequest(null, null, null, null, null, null, null, null, null, id);
+        return new UpdateSettingsRequest(null, null, null, null, null, null, null, null, null, id, null, null);
     }
 
     @Test

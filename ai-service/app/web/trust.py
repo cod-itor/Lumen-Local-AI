@@ -56,6 +56,15 @@ def level(url: str, r: Rules) -> str:
     return "NEUTRAL"
 
 
+def drop_low(items: list[Any], url_of: Any, r: Rules) -> list[Any]:
+    """LOW sites (video, social, trip listings) leave while `trust.dropLowWhenOthers` other items are there."""
+    need = int(((r.harness.get("web") or {}).get("trust") or {}).get("dropLowWhenOthers") or 0)
+    if need <= 0:
+        return items
+    others = [x for x in items if level(url_of(x), r) not in ("LOW", "BLOCK")]
+    return others if len(others) >= need and len(others) < len(items) else items
+
+
 def weight(lvl: str, r: Rules) -> float:
     w = ((r.harness.get("web") or {}).get("trust") or {}).get("weights") or {}
     return float(w.get(lvl, 0.0))
@@ -125,6 +134,23 @@ def stale_year(chunks: list[Any], today: date | None, r: Rules) -> int | None:
     return max(years) if years else None
 
 
+def newest_not_fresh(chunks: list[Any], today: date | None, r: Rules) -> date | None:
+    """Item 6: for a current-info question, the newest source date when no source is within freshDays (and at least
+    one is dated); None otherwise."""
+    if not chunks or any(freshness(getattr(c, "published_at", None), today, r) >= 1.0 for c in chunks):
+        return None
+    dates = [d for c in chunks if (d := parse_date(getattr(c, "published_at", None)))]
+    return max(dates) if dates else None
+
+
+def _say_date(d: date, lang: str, r: Rules) -> str:
+    """ "2 December 2026"; Khmer: Khmer digits and month names (web.freshness.monthNames)."""
+    names = (((r.harness.get("web") or {}).get("freshness") or {}).get("monthNames") or {}).get(lang) or []
+    month = str(names[d.month - 1]) if len(names) == 12 else d.strftime("%B")
+    out = f"{d.day} {month} {d.year}"
+    return out.translate(str.maketrans("0123456789", "០១២៣៤៥៦៧៨៩")) if lang == "KM" else out
+
+
 def drop_stale(results: list[dict[str, Any]], today: date | None, r: Rules) -> list[dict[str, Any]]:
     """A current-info question: results dated staleDays or more ago are dropped while a newer dated result is there
     (undated results stay; when every dated result is old, all stay and the stale note tells the reader)."""
@@ -182,6 +208,17 @@ def reader_lines(answer: str, context: dict[str, Any], r: Rules) -> list[str]:
     fig = (w.get("freshness") or {}).get("figuresLine")
     if year and fig and _A_NUMBER.search(plain) and not _A_YEAR.search(plain):
         out.append(_line(fig, year=year))
+    newest, searched = context.get("newestSource"), context.get("searchedOn")
+    dated = (w.get("freshness") or {}).get("newestLine")
+    if newest and searched and dated and dated.get("EN"):
+        try:
+            nd, sd = date.fromisoformat(str(newest)), date.fromisoformat(str(searched))
+        except ValueError:
+            nd = sd = None
+        if nd and sd:
+            en = str(dated["EN"]).format(date=_say_date(nd, "EN", r), today=_say_date(sd, "EN", r))
+            km = str(dated.get("KM") or dated["EN"]).format(date=_say_date(nd, "KM", r), today=_say_date(sd, "KM", r))
+            out.append(f"_{en}_\n\n_{km}_")
     sources = context.get("sources") or []
     caution = (w.get("trust") or {}).get("caution")
     if sources and caution:
@@ -197,14 +234,18 @@ def _pattern(texts: dict[str, Any]) -> str:
     for key in ("EN", "KM"):
         t = str(texts.get(key) or "")
         if t:
-            parts.append(re.escape(f"_{t}_").replace(re.escape("{year}"), r"\d{3,4}"))
+            pat = re.escape(f"_{t}_").replace(re.escape("{year}"), r"\d{3,4}")
+            for ph in ("date", "today"):
+                pat = pat.replace(re.escape("{" + ph + "}"), r"[^_\n]{1,40}?")
+            parts.append(pat)
     return r"\n*".join(parts)
 
 
 def strip_reader_lines(text: str, r: Rules) -> str:
     """History and titles never carry these lines (they are for the reader, not the answer)."""
     w = r.harness.get("web") or {}
-    for texts in ((w.get("freshness") or {}).get("figuresLine"), (w.get("trust") or {}).get("caution")):
+    f = w.get("freshness") or {}
+    for texts in (f.get("figuresLine"), f.get("newestLine"), (w.get("trust") or {}).get("caution")):
         if texts:
-            text = re.sub(_pattern(texts), "", text)
+            text = re.sub(r"\n*" + _pattern(texts), "", text)
     return text

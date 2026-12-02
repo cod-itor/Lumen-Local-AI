@@ -1,5 +1,6 @@
 "use client";
 
+import { EditAsPageButton } from "@/components/pages/edit-as-page";
 import { motion } from "motion/react";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
@@ -163,6 +164,7 @@ export function FileViewer({
               </ToolButton>
             </>
           )}
+          <EditAsPageButton doc={doc} />
           {/* The demo keeps only the extracted text, not the original file. */}
           {!DEMO && (
             <a

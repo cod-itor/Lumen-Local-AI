@@ -22,7 +22,16 @@ public class HistoryBuilder {
 
     static final int MAX_MESSAGES = 40;
 
-    public record History(List<Map<String, String>> messages, String previousUserMessage) {}
+    /**
+     * @param previousAnswer the assistant message the new user message follows (its parent), for a rewrite of that
+     *                       answer (sources, finish reason); null when the parent is not a usable assistant answer
+     */
+    public record History(List<Map<String, String>> messages, String previousUserMessage, Message previousAnswer) {
+
+        public History(List<Map<String, String>> messages, String previousUserMessage) {
+            this(messages, previousUserMessage, null);
+        }
+    }
 
     private final MessageRepository messages;
 
@@ -56,7 +65,11 @@ public class HistoryBuilder {
                     a.getOriginalContent() != null ? a.getOriginalContent() : a.getContent()));
             i++;
         }
-        return new History(out, previousUser);
+        Message parent = byId.get(parentId);
+        boolean answer = parent != null && parent.getRole() == MessageRole.ASSISTANT
+                && (parent.getStatus() == MessageStatus.COMPLETE || parent.getStatus() == MessageStatus.STOPPED
+                || parent.getStatus() == MessageStatus.ABSTAINED);
+        return new History(out, previousUser, answer ? parent : null);
     }
 
     private static String userText(Message m) {

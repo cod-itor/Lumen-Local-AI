@@ -6,26 +6,22 @@ SearXNG is our own local service, so it is not URL-checked; its results are.
 from __future__ import annotations
 
 from typing import Any
-from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 
 from app.config import get_settings
 from app.errors import ServiceError
+from app.web.redirects import unwrap
 
 ENGINES_REFUSING = "ENGINES_REFUSING"
 
 
 def _repair(url: str, engine: str) -> tuple[str, bool] | None:
-    """(url, snippetOnly), or None to drop the result. Brave's results in this SearXNG version carry a link without a
-    host ("http:///go/v1/…", Brave's own redirect page, which serves no content): it is pointed at search.brave.com
-    and used as a title + snippet only, never fetched."""
-    parts = urlsplit(url)
-    if parts.hostname:
-        return url, False
-    if engine == "brave" and parts.path.startswith("/go/"):
-        return urlunsplit(("https", "search.brave.com", parts.path, parts.query, "")), True
-    return None
+    """(url, snippetOnly), or None to drop the result. An engine's redirect link is unwrapped to the real page
+    (app/web/redirects.py); a redirect whose target cannot be read (Brave's "http:///go/v1/<token>") is dropped, so
+    no source ever shows or opens the engine's "check this link" page. `engine` is kept for the call sites."""
+    real = unwrap(url)
+    return (real, False) if real else None
 
 
 async def search(

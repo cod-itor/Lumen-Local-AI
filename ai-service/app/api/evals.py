@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends
 from app import state
 from app.auth import require_internal_token
 from app.errors import ServiceError
+from app.evals import describe
 
 router = APIRouter(prefix="/evals", dependencies=[Depends(require_internal_token)])
 
@@ -32,7 +33,17 @@ async def suite(suite_id: str) -> dict:
     return {
         "id": s.id,
         "version": s.version,
-        "cases": [{"id": c.id, "category": c.category, "quick": c.quick, "task": c.task} for c in s.cases],
+        "cases": [
+            {
+                "id": c.id,
+                "category": c.category,
+                "quick": c.quick,
+                "task": c.task,
+                "input": describe.input_text(c),  # EvalCaseDto: the question the Model Test page shows
+                "expect": describe.expect_text(c),  # … and a short line of what is checked
+            }
+            for c in s.cases
+        ],
         "weights": ev.get("weights") or {},
         "maxErrorResults": int(ev.get("maxErrorResults") or 5),
     }

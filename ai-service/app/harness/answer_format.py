@@ -68,9 +68,81 @@ def detect(question: str, r: Any) -> dict[str, Any]:
     return fmt
 
 
+def small_talk(original: str, english: str, r: Any) -> dict[str, Any]:
+    """Greetings, thanks, "tell me a joke", "i'm bored", "how are you": one to three plain sentences, no headings or
+    structured shape (owner 2026-12-02: "who are you" and "im bored" came back as essays with ## headings). The
+    format answerFormat.smallTalk.format, enforced by code like a requested format; {} for anything else."""
+    c = (r.harness.get("answerFormat") or {}).get("smallTalk") or {}
+    if not c:
+        return {}
+    texts = [t.strip() for t in (original, english) if t and t.strip()]
+    if any(p.search(t) for t in texts for p in r.patterns.get("router.GREETING", [])):
+        return {**(c.get("format") or {}), "smallTalk": True}  # the greeting note already asks for a short reply
+    own = r.patterns.get("answerFormat.smallTalk", [])
+    if any(p.search(t) for t in texts for p in own):  # a joke, "i'm bored": the length is asked in the prompt
+        return {**(c.get("format") or {}), "smallTalk": True, "smallTalkHint": True}
+    return {}
+
+
+def advice(original: str, english: str, r: Any) -> dict[str, Any]:
+    """ "study at night or morning?", "which is better, X or Y": a balanced answer, no preference of Lumen's own ("I
+    prefer studying at night"), no headings while short (live 2026-12-02). answerFormat.advice; {} otherwise."""
+    c = (r.harness.get("answerFormat") or {}).get("advice") or {}
+    texts = [t.strip() for t in (original, english) if t and t.strip()]
+    if c and any(p.search(t) for t in texts for p in r.patterns.get("answerFormat.advice.patterns", [])):
+        return {**(c.get("format") or {}), "advice": True}
+    return {}
+
+
+def drop_preference(text: str, r: Any) -> str:
+    """Sentences that state a preference of the assistant's own are removed (never the whole answer, never code)."""
+    pats = r.patterns.get("answerFormat.advice.preferencePatterns", [])
+    if not pats:
+        return text
+    out: list[tuple[str, list[str]]] = []
+    removed = False
+    for kind, lines in _blocks(text):
+        if kind in ("para", "list"):
+            new_lines = []
+            for line in lines:
+                lead = (_ITEM.match(line) or re.match(r"^\s*", line)).group(0)  # type: ignore[union-attr]
+                parts = sentences(line[len(lead) :])
+                kept = [x for x in parts if not any(p.search(x) for p in pats)]
+                if len(kept) < len(parts):
+                    removed = True
+                if kept:
+                    new_lines.append(lead + " ".join(kept))
+            if new_lines:
+                out.append((kind, new_lines))
+        else:
+            out.append((kind, lines))
+    if not removed:
+        return text
+    if not any(k in ("para", "list") for k, _ in out):
+        return text
+    return _join(out)
+
+
+def hint_parts(fmt: dict[str, Any], r: Any) -> list[str]:
+    """The format asked for as short phrases ("at most 3 sentences", "no headings"), for a repair message."""
+    h = hint(fmt, r) if fmt else None
+    if not h:
+        return []
+    m = re.search(r":\s*(.+?)\.?\)?\s*$", h)
+    return [x.strip() for x in (m.group(1) if m else h).split(";") if x.strip()]
+
+
 def hint(fmt: dict[str, Any], r: Any) -> str | None:
-    """One line for the end of the user message, e.g. "(Required format: exactly one sentence.)"."""
+    """One line for the end of the user message, e.g. "(Required format: exactly one sentence.)". Small talk gets
+    answerFormat.smallTalk.hint instead (code keeps only a generous ceiling, so the saved answer is the streamed one);
+    a greeting none, its note already asks for a short reply."""
     cfg = r.harness.get("answerFormat") or {}
+    if fmt.get("advice"):
+        text = str((cfg.get("advice") or {}).get("hint") or "")
+        return str(cfg.get("hintTemplate") or "(Required format: {parts}.)").replace("{parts}", text) if text else None
+    if fmt.get("smallTalk"):
+        text = str((cfg.get("smallTalk") or {}).get("hint") or "") if fmt.get("smallTalkHint") else ""
+        return str(cfg.get("hintTemplate") or "(Required format: {parts}.)").replace("{parts}", text) if text else None
     texts: dict[str, str] = cfg.get("hints") or {}
     parts: list[str] = []
     for key in _KEYS:
@@ -83,6 +155,8 @@ def hint(fmt: dict[str, Any], r: Any) -> str | None:
         text = texts.get(name) or texts.get(key)
         if text:
             parts.append(text.replace("{n}", str(value)))
+    if fmt.get("noHeadings") and texts.get("noHeadings"):
+        parts.append(texts["noHeadings"])
     if not parts:
         return None
     return str(cfg.get("hintTemplate") or "(Required format: {parts}.)").replace("{parts}", "; ".join(parts))
@@ -185,7 +259,12 @@ def _first_sentences(blocks: list[tuple[str, list[str]]], n: int) -> str | None:
             break
         if len(got) >= n:
             break
-    return " ".join(got[:n]) if got else None
+    got = got[:n]
+    while len(got) > 1 and got[-1].rstrip().endswith((":", "：")):  # a lead-in without its list says nothing
+        got.pop()
+    if got and got[-1].rstrip().endswith((":", "：")):
+        return None
+    return " ".join(got) if got else None
 
 
 def _limit_words(text: str, limit: int) -> str:
@@ -228,9 +307,97 @@ def _limit_words(text: str, limit: int) -> str:
             used += words
     while kept and (kept[-1][0] == "heading" or kept[-1][1][-1].rstrip().endswith((":", "："))):
         kept.pop()
-    if not kept:  # even the first sentence is too long: it is still the best short answer there is
-        return _first_sentences(_blocks(text), 1) or text
+    if not kept:  # even the first sentence is too long: cut it at a clause end within the limit, never over it
+        first = _first_sentences(_blocks(text), 1) or _prose(text)
+        return _cut_sentence(first, limit)
     return _join(kept)
+
+
+_CLAUSE_END = re.compile(r"[,;:–—]\s")
+_CITES_IN = re.compile(r"\[\d+(?:\s*,\s*\d+)*\]")
+
+
+def _cut_cfg() -> dict[str, Any]:
+    from app.state import rules
+
+    try:
+        return (rules().harness.get("answerFormat") or {}).get("cut") or {}
+    except RuntimeError:  # rules not loaded (a bare unit call): commas count only before a clause word
+        return {}
+
+
+def _finished(head: str, after: str, mark: str, cfg: dict[str, Any]) -> bool:
+    """A cut after `head` reads as finished: a ; or dash always; a comma or colon only when what follows starts a
+    new clause ("which", "and it", "because" …; answerFormat.cut.clauseStarters), and never after a dangling word."""
+    last = re.sub(r"[^\w'-]", "", head.split()[-1]).casefold() if head.split() else ""
+    if not last or last in {str(w).casefold() for w in cfg.get("danglingWords") or []}:
+        return False
+    if mark in ";–—":
+        return True
+    nxt = after.lstrip().split()
+    first = re.sub(r"[^\w'-]", "", nxt[0]).casefold() if nxt else ""
+    return first in {str(w).casefold() for w in cfg.get("clauseStarters") or []}
+
+
+def _trim_dangling(words: list[str], cfg: dict[str, Any]) -> list[str]:
+    """Words cut after the limit: a clause just begun ("… applications that you") goes back to before its first
+    word when that keeps at least half; then dangling words ("for", "the" …) come off the end."""
+    starts = {str(w).casefold() for w in cfg.get("cutBeforeWords") or []}
+    tail = int(cfg.get("cutBeforeWithin", 4))
+    for i in range(len(words) - 1, max(0, len(words) - 1 - tail), -1):
+        if re.sub(r"[^\w'-]", "", words[i]).casefold() in starts and i * 2 >= len(words):
+            words = words[:i]
+            break
+    dangling = {str(w).casefold() for w in cfg.get("danglingWords") or []}
+    while len(words) > 1 and re.sub(r"[^\w'-]", "", words[-1]).casefold() in dangling:
+        words = words[:-1]
+    return words
+
+
+def _cut_sentence(sentence: str, limit: int) -> str:
+    """One sentence over the word limit (owner QA 2026-12-02: "make it 20 words" returned 29): cut at the last clause
+    end that fits and reads as finished (live 2026-12-02: a cut at the comma of "stand-alone, production-grade" left
+    "… for creating stand-alone [1]."), else after `limit` words with dangling words ("for", "the", "and" …) taken
+    off; it ends with a full stop and keeps the sentence's citations. At most `limit` words, citations counted."""
+    if count_words(sentence) <= limit:
+        return sentence
+    cfg = _cut_cfg()
+    cites = list(dict.fromkeys(_CITES_IN.findall(sentence)))
+    body = _CITES_IN.sub("", sentence)
+    room = max(1, limit - len(cites))
+    best = ""
+    for m in _CLAUSE_END.finditer(body):
+        head = body[: m.start()]
+        n = count_words(head)
+        if n > room:
+            break
+        if n * 2 >= room and _finished(head, body[m.end() :], m.group(0)[0], cfg):
+            best = head
+    if not best:
+        fit: list[str] = []
+        for w in body.split():  # counted as the grader counts ("open-source" is two words)
+            if count_words(" ".join([*fit, w])) > room:
+                break
+            fit.append(w)
+        best = " ".join(_trim_dangling(fit or body.split()[:1], cfg))
+    best = best.rstrip(" ,;:–—-").rstrip(".!?")
+    tail = (" " + " ".join(cites)) if cites else ""
+    return f"{best}{tail}."
+
+
+def cuts_mid_sentence(text: str, fmt: dict[str, Any] | None) -> bool:
+    """True when the stated word limit can only be kept by cutting the first sentence (no whole sentence fits)."""
+    limit = (fmt or {}).get("maxWords")
+    if not (_is_count(limit) and limit > 0) or (fmt or {}).get("smallTalk") or count_words(text) <= limit:
+        return False
+    first = _first_sentences(_blocks(text), 1) or _prose(text)
+    return count_words(first) > limit
+
+
+def limit_words(text: str, fmt: dict[str, Any] | None) -> str:
+    """The stated word limit applied again after code added citations (auto-cite, carried [n]): never over it."""
+    limit = (fmt or {}).get("maxWords")
+    return _limit_words(text, limit) if _is_count(limit) and limit > 0 and count_words(text) > limit else text
 
 
 def _single_list(blocks: list[tuple[str, list[str]]]) -> int | None:
@@ -247,12 +414,29 @@ def enforce(text: str, fmt: dict[str, Any] | None, style_cfg: dict[str, Any] | N
         if m:
             return m.group(1).capitalize() + "."
     blocks = _blocks(text)
+    below = fmt.get("noHeadingsBelowWords")
+    if _is_count(below) and count_words(text) < below:  # a short advice answer: no headings
+        fmt = {**fmt, "noHeadings": True}
+    if fmt.get("noHeadings"):  # "no headings" (or a list asked for in Settings): heading lines go, text stays
+        if any(b[0] == "heading" for b in blocks):
+            blocks = [b for b in blocks if b[0] != "heading"]
+            text = _join(blocks)
+    if fmt.get("mergeLists"):  # the person's list is the whole shape: one list, the lead paragraph before it
+        lists = [i for i, (kind, _) in enumerate(blocks) if kind == "list"]
+        if len(lists) > 1 or (lists and any(k == "para" for k, _ in blocks[lists[0] + 1 :])):
+            first = lists[0]
+            merged = [ln for i in lists for ln in blocks[i][1] if ln.strip()]
+            lead = [b for b in blocks[:first] if b[0] == "para" and len(sentences(" ".join(b[1]))) == 1][:1]
+            blocks = lead + [("list", merged)]
+        text = _join(blocks)
     at = _single_list(blocks)
     if at is not None:
         lines = blocks[at][1]
         want_bullets, want_numbers = "bullets" in fmt, "numbered" in fmt
         is_ordered = bool(_ORDERED.match(lines[0]))
         n = fmt.get("items")
+        if not _is_count(n):
+            n = fmt.get("maxItems")  # small talk: a list of suggestions keeps its lead-in and its first items
         if _is_count(n):
             items = _items(lines)
             if len(items) > n:
@@ -306,6 +490,49 @@ def unmet(text: str, fmt: dict[str, Any] | None, r: Any) -> list[str]:
     if _is_count(n) and len(lists) == 1 and len(_items(lists[0])) < n:
         missing.append((texts.get("items") or "exactly {n} items").replace("{n}", str(n)))
     return missing
+
+
+def unmet_count(text: str, fmt: dict[str, Any] | None, r: Any) -> list[str]:
+    """A stated word or sentence count the model's own answer (before code cut it) is over: one repair, so the answer
+    is written to fit instead of cut (owner QA 2026-12-02). Small talk is only cut by code."""
+    if not fmt or fmt.get("smallTalk") or fmt.get("fromPreferences"):
+        return []
+    texts: dict[str, str] = (r.harness.get("answerFormat") or {}).get("hints") or {}
+    missing: list[str] = []
+    limit = fmt.get("maxWords")
+    if _is_count(limit) and limit > 0 and count_words(text) > limit:
+        missing.append((texts.get("maxWords") or "fewer than {n} words in total").replace("{n}", str(limit)))
+    n_sent = 1 if fmt.get("oneSentence") else fmt.get("sentences")
+    if _is_count(n_sent) and n_sent:
+        got = [
+            s for kind, lines in _blocks(text) if kind in ("para", "list") for s in sentences(_prose("\n".join(lines)))
+        ]
+        if len(got) > n_sent:
+            key = "oneSentence" if fmt.get("oneSentence") else "sentences"
+            missing.append((texts.get(key) or "at most {n} sentences").replace("{n}", str(n_sent)))
+    return missing
+
+
+def unmet_shape(text: str, fmt: dict[str, Any] | None, r: Any) -> list[str]:
+    """For a format from the person's Settings ("Answer in three short bullet points."): what the model's own shape
+    breaks before code fixes it — headings, more than one list, the wrong number of items, far too long. Code makes it
+    fit afterwards, but cutting can drop most of the answer, so finalize asks the model once (§9.4)."""
+    if not fmt or not fmt.get("fromPreferences"):
+        return []
+    blocks = _blocks(text)
+    texts: dict[str, str] = (r.harness.get("answerFormat") or {}).get("hints") or {}
+    broken: list[str] = []
+    if fmt.get("noHeadings") and any(k == "heading" for k, _ in blocks):
+        broken.append(texts.get("noHeadings") or "no headings")
+    lists = [lines for kind, lines in blocks if kind == "list"]
+    n = fmt.get("items")
+    if fmt.get("mergeLists") and (len(lists) > 1 or (_is_count(n) and lists and len(_items(lists[0])) != n)):
+        key = "bullets" if _is_count(fmt.get("bullets")) else "items"
+        broken.append((texts.get(key) or "a list of exactly {n} items").replace("{n}", str(n or "")))
+    limit = fmt.get("maxWords")
+    if _is_count(limit) and limit and count_words(text) > 2 * limit:
+        broken.append((texts.get("maxWords") or "fewer than {n} words in total").replace("{n}", str(limit)))
+    return list(dict.fromkeys(broken))
 
 
 def repair_messages(output: str, missing: list[str]) -> list[dict[str, str]]:

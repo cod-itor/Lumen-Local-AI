@@ -1,0 +1,132 @@
+/* Pages editor (loaded with editor.ts only). No font-family: the page inherits the app fonts (Noto Sans Khmer for Khmer). */
+.lumen-page-doc {
+  position: relative;
+  outline: none;
+  word-wrap: break-word;
+  white-space: pre-wrap;
+  white-space: break-spaces;
+  font-variant-ligatures: none;
+  font-size: 16px;
+  line-height: 27px;
+  color: var(--foreground);
+}
+.lumen-page-doc li { position: relative; }
+/* Type scale (FRONTEND.md §12.3): body 16/27 (Khmer 30), ## 24/32, ### 19/28, #### 16.5/26. */
+.lumen-page-doc .lumen-km, .lumen-page-doc[lang="km"] p { line-height: 1.8; }
+.lumen-page-doc > * { margin-bottom: 14px; }
+.lumen-page-doc h1, .lumen-page-doc h2 { font-size: 24px; line-height: 32px; font-weight: 600; letter-spacing: -0.3px; margin: 32px 0 10px; }
+.lumen-page-doc h3 { font-size: 19px; line-height: 28px; font-weight: 600; margin: 24px 0 8px; }
+.lumen-page-doc h4, .lumen-page-doc h5, .lumen-page-doc h6 { font-size: 16.5px; line-height: 26px; font-weight: 600; margin: 20px 0 6px; }
+.lumen-page-doc > :first-child { margin-top: 0; }
+.lumen-page-doc ul { list-style: disc; padding-left: 23px; }
+.lumen-page-doc ol { list-style: decimal; padding-left: 23px; }
+.lumen-page-doc pre, .lumen-page-doc table { margin: 16px 0; }
+.lumen-page-doc pre { font-size: 13.5px; line-height: 22px; overflow-x: auto; white-space: pre; }
+.lumen-page-doc table { font-size: 14px; line-height: 22px; }
+.lumen-page-doc ::selection { background: color-mix(in srgb, var(--brand-blue-soft, rgb(156 196 242 / 0.28)) 100%, var(--brand-blue-soft, rgb(156 196 242 / 0.28))); }
+.lumen-page-doc .lumen-empty { position: relative; }
+.lumen-page-doc .lumen-empty::before {
+  content: attr(data-placeholder); position: absolute; left: 0; top: 0; pointer-events: none; color: var(--muted-foreground);
+}
+.lumen-page-doc li > * + * { margin-top: 0.25em; }
+.lumen-page-doc li[data-item-type="task"] { list-style: none; }
+.lumen-page-doc li[data-item-type="task"][data-checked="true"] > p { text-decoration: line-through; opacity: 0.7; }
+.lumen-page-doc li[data-item-type="task"]::before {
+  content: "☐"; position: absolute; left: -1.3em;
+}
+.lumen-page-doc li[data-item-type="task"][data-checked="true"]::before { content: "☑"; }
+.lumen-page-doc blockquote { border-left: 3px solid color-mix(in srgb, var(--foreground) 15%, transparent); padding-left: 1em; color: var(--foreground-secondary); }
+.lumen-page-doc code { font-family: var(--font-roboto-mono), ui-monospace, monospace; font-size: 0.9em; background: color-mix(in srgb, var(--foreground) 7%, transparent); border-radius: 5px; padding: 0.1em 0.3em; }
+.lumen-page-doc pre { background: color-mix(in srgb, var(--foreground) 5%, transparent); border-radius: 12px; padding: 0.8em 1em; }
+.lumen-page-doc pre code { background: none; padding: 0; }
+.lumen-page-doc a { color: inherit; text-decoration: underline; text-underline-offset: 2px; cursor: text; }
+.lumen-page-doc hr { border: 0; border-top: 1px solid var(--border); margin: 1.5em 0; }
+.lumen-page-doc table { border-collapse: collapse; width: 100%; display: block; overflow-x: auto; }
+.lumen-page-doc th, .lumen-page-doc td { border: 1px solid var(--border); padding: 0.35em 0.6em; vertical-align: top; }
+.lumen-page-doc th { font-weight: 600; }
+.lumen-page-doc span[data-type="html"] { font-family: var(--font-roboto-mono), ui-monospace, monospace; font-size: 0.9em; color: var(--muted-foreground); }
+.lumen-page-doc .ProseMirror-selectednode { outline: 2px solid var(--ring); }
+.lumen-page-doc .ProseMirror-gapcursor { display: none; pointer-events: none; position: absolute; }
+.lumen-page-doc .ProseMirror-gapcursor::after { content: ""; display: block; position: absolute; top: -2px; width: 20px; border-top: 1px solid var(--foreground); animation: lumen-gapcursor 1.1s steps(2, start) infinite; }
+.lumen-page-doc.ProseMirror-focused .ProseMirror-gapcursor { display: block; }
+@keyframes lumen-gapcursor { to { visibility: hidden; } }
+
+/* AI work: the locked target, the stream preview, a suggestion. */
+.lumen-page-doc .lumen-ai-locked { background: var(--brand-orange-soft); border-radius: 3px; cursor: not-allowed; }
+.lumen-page-doc .lumen-ai-preview {
+  display: block; margin: 0.6em 0; padding: 0.7em 0.9em; border-radius: 12px;
+  border: 1px dashed var(--brand-orange-line, var(--border)); white-space: pre-wrap; user-select: none;
+}
+.lumen-page-doc .lumen-ai-preview-label { font-size: 12px; font-weight: 600; color: var(--muted-foreground); margin-bottom: 0.3em; }
+.lumen-page-doc .lumen-ai-preview-body:empty { display: none; }
+.lumen-page-doc .lumen-ai-old { text-decoration: line-through; text-decoration-thickness: 1.5px; color: var(--muted-foreground); }
+.lumen-page-doc del.lumen-ai-old { background: none; }
+.lumen-page-doc .lumen-ai-new { border-radius: 10px; }
+.lumen-page-doc .lumen-ai-new-block {
+  display: block; margin: 0.5em 0 0.9em; padding: 0.55em 0.8em 0.6em; user-select: none;
+  border: 1px solid var(--border); border-left: 3px solid var(--brand-blue, var(--ring)); background: var(--brand-blue-soft, transparent);
+}
+.lumen-page-doc .lumen-ai-new-inline { margin-left: 0.3em; padding: 0.05em 0.3em; background: var(--brand-blue-soft, transparent); user-select: none; }
+.lumen-page-doc .lumen-ai-focus { outline: 2px solid var(--ring); outline-offset: 2px; }
+.lumen-page-doc ins.lumen-ai-ins { text-decoration: none; }
+.lumen-page-doc .lumen-ai-new-inline ins.lumen-ai-ins { text-decoration: underline; text-decoration-color: var(--brand-blue, currentColor); text-underline-offset: 3px; }
+.lumen-page-doc .lumen-ai-new-block ins.lumen-ai-ins > :first-child { margin-top: 0; }
+.lumen-page-doc .lumen-ai-new-block ins.lumen-ai-ins > :last-child { margin-bottom: 0; }
+.lumen-page-doc .lumen-ai-notes { display: block; margin-top: 0.45em; font-size: 12px; color: var(--muted-foreground); }
+.lumen-page-doc .lumen-ai-new-inline .lumen-ai-notes { display: inline; margin: 0 0 0 0.4em; }
+.lumen-page-doc .lumen-ai-actions { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 0.5em; }
+.lumen-page-doc .lumen-ai-new-inline .lumen-ai-actions { display: inline-flex; margin: 0 0 0 0.4em; vertical-align: middle; }
+.lumen-page-doc .lumen-ai-btn {
+  font: inherit; font-size: 12.5px; font-weight: 500; line-height: 1; padding: 6px 11px; border-radius: 999px;
+  border: 1px solid var(--border); background: var(--background); color: var(--foreground); cursor: pointer;
+}
+.lumen-page-doc .lumen-ai-btn:hover { background: var(--accent); }
+.lumen-page-doc .lumen-ai-btn:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
+.lumen-page-doc .lumen-ai-btn-accept { background: var(--foreground); color: var(--background); border-color: var(--foreground); }
+.lumen-page-doc .lumen-ai-btn-accept:hover { background: var(--foreground); opacity: 0.88; }
+.lumen-page-doc .lumen-ai-new-inline .lumen-ai-btn { padding: 3px 8px; font-size: 11.5px; }
+/* Touch: 40 px targets for Accept / Reject / Try again (s5 phone rules). */
+@media (pointer: coarse) {
+  .lumen-page-doc .lumen-ai-btn, .lumen-page-doc .lumen-ai-new-inline .lumen-ai-btn { min-height: 40px; padding: 0 14px; font-size: 13px; }
+  .lumen-page-doc .lumen-ai-actions { gap: 6px; }
+}
+@media (prefers-reduced-motion: reduce) { .lumen-page-doc .ProseMirror-gapcursor::after { animation: none; } }
+
+/* Print / Save as PDF (editor.print): only #print-root is on the sheet, black on white, whole page, title once. */
+@media screen {
+  #print-root { display: none; }
+}
+@media print {
+  html.printing body > *:not(#print-root) { display: none !important; }
+  html.printing,
+  html.printing body {
+    height: auto !important;
+    overflow: visible !important;
+    background: #fff !important;
+    color: #000 !important;
+    color-scheme: light !important;
+  }
+  @page { margin: 16mm 15mm; }
+  #print-root {
+    display: block;
+    color: #000;
+    background: #fff;
+    font-size: 11.5pt;
+    line-height: 1.55;
+  }
+  #print-root * { color: #000 !important; background: transparent !important; box-shadow: none !important; }
+  #print-root h1 { font-size: 22pt; line-height: 1.25; font-weight: 600; margin: 0 0 14pt; }
+  #print-root h2 { font-size: 15pt; margin: 16pt 0 6pt; }
+  #print-root h3 { font-size: 13pt; margin: 12pt 0 4pt; }
+  #print-root h4 { font-size: 11.5pt; margin: 10pt 0 4pt; }
+  #print-root h1, #print-root h2, #print-root h3, #print-root h4 { break-after: avoid; page-break-after: avoid; }
+  #print-root p, #print-root li { orphans: 3; widows: 3; }
+  #print-root pre, #print-root code { white-space: pre-wrap !important; overflow-wrap: anywhere; }
+  #print-root pre { border: 1px solid #999; padding: 6pt; break-inside: avoid; }
+  #print-root table { border-collapse: collapse; width: 100%; }
+  #print-root th, #print-root td { border: 1px solid #999; padding: 3pt 5pt; }
+  #print-root thead { display: table-header-group; }
+  #print-root tr, #print-root blockquote { break-inside: avoid; }
+  #print-root a { text-decoration: underline; }
+  #print-root .ProseMirror { outline: none; padding: 0 !important; min-height: 0 !important; }
+}

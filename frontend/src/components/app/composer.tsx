@@ -12,6 +12,16 @@ import { cn } from "@/lib/utils";
 import { useVoice } from "@/lib/voice/use-voice";
 import { DUR, EASE } from "@/lib/motion";
 import { RulesButton } from "@/components/rules/rules-button";
+import { clearDraft, loadDraft, saveDraft } from "@/lib/drafts";
+
+type PendingDraft = { current: { key: string; text: string } | null };
+/** Write a debounced draft now (chat switch, unmount, page hide). */
+function flushDraft(pending: PendingDraft) {
+  const p = pending.current;
+  if (!p) return;
+  pending.current = null;
+  saveDraft(p.key, p.text);
+}
 
 
 /**
@@ -42,6 +52,7 @@ export function Composer({
   onStop,
   onFiles,
   onValueChange,
+  draftKey,
 }: {
   placeholder?: string;
   className?: string;
@@ -83,6 +94,11 @@ export function Composer({
   onFiles?: (files: File[]) => void;
   /** The text in the field as it changes (the attach flow carries it to Documents). */
   onValueChange?: (value: string) => void;
+  /**
+   * Keep unsent text on this device under this key (chat id, or "new" on /chat). Read after mount, saved shortly after
+   * typing stops, removed on send and on log out. `restore` wins over a saved draft.
+   */
+  draftKey?: string;
 }) {
   const msgs = useMessages();
   const m = msgs.app.composer;
@@ -121,6 +137,38 @@ export function Composer({
     if (restore.text && !value.trim()) setValue(restore.text);
   }
 
+  // Draft per chat: read after mount (the server render has no storage), saved 400 ms after the last change.
+  const pendingDraft = useRef<{ key: string; text: string } | null>(null);
+  const loadedDraftKey = useRef<string | null>(null);
+  // Saving starts only once the loaded text is in `value` (state, so it lands in the same render): an empty first
+  // render (or React's dev double effects) never overwrites a saved draft.
+  const [draftReady, setDraftReady] = useState<string | null>(null);
+  useEffect(() => {
+    if (!draftKey) return;
+    flushDraft(pendingDraft);
+    const saved = loadDraft(draftKey);
+    const first = loadedDraftKey.current === null;
+    loadedDraftKey.current = draftKey;
+    // Storage is read after mount, so the server render and the first client render match.
+    setValue((v) => (first && v.trim() ? v : saved));
+    setDraftReady(draftKey);
+  }, [draftKey]);
+  useEffect(() => {
+    if (!draftKey || draftReady !== draftKey) return;
+    pendingDraft.current = { key: draftKey, text: value };
+    const timer = window.setTimeout(() => flushDraft(pendingDraft), 400);
+    return () => window.clearTimeout(timer);
+  }, [value, draftKey, draftReady]);
+  useEffect(() => {
+    if (!draftKey) return;
+    const onHide = () => flushDraft(pendingDraft);
+    window.addEventListener("pagehide", onHide);
+    return () => {
+      window.removeEventListener("pagehide", onHide);
+      flushDraft(pendingDraft);
+    };
+  }, [draftKey]);
+
   const startVoice = () => {
     if (status === null) return; // static composer (landing page)
     void voice.start();
@@ -151,6 +199,10 @@ export function Composer({
       return;
     }
     setValue("");
+    if (draftKey) {
+      pendingDraft.current = null;
+      clearDraft(draftKey);
+    }
   };
 
   const submitRef = useRef(submit);
@@ -290,6 +342,7 @@ export function Composer({
 
       <textarea
         ref={ref}
+        data-composer=""
         rows={1}
         value={value}
         onChange={(e) => setValue(e.target.value)}

@@ -1,6 +1,6 @@
 ---
 id: web
-version: 5
+version: 6
 task: MESSAGE
 pipeline: WEB
 output: text
@@ -16,7 +16,7 @@ Answer the QUESTION using only the REFERENCE DATA. It holds text from web pages 
 Steps:
 1. Read every SOURCE (its site name and, if known, date).
 2. Find the sentences that answer the QUESTION.
-3. Write the answer using only facts from those sentences, in your own clear words. Give the specific details the user asked for (numbers, names, dates, places), not a vague summary. If the QUESTION has several parts, answer each one. Broad question: then `##` headings and `-` bullets with a **bold** key term. Explain the thing, not the word (no word origin or other senses unless asked).
+3. Write the answer using only facts from those sentences, in your own clear words. Give the specific details the user asked for (numbers, names, dates, places), not a vague summary. If the QUESTION has several parts, answer each one. For a big topic, follow with `##` headings and `-` bullets with a **bold** key term. Explain the thing, not the word (no word origin or other senses unless asked).
 4. After every sentence that uses a source, write its number in square brackets, like [3]. Use only numbers that appear in the REFERENCE DATA.
 5. If the information can change over time (prices, news, schedules, results), mention the date of the source.
 6. If sources disagree, say so, cite both, and prefer the newer or more official source.

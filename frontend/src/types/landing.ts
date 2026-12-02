@@ -216,6 +216,19 @@ export type LandingContent = {
     more: string;
     moreCommands: string[];
     link: LandingLink;
+    /** One-line install (install.sh) and the `lumen` command; the README commands go in the "by hand" fold. */
+    install: {
+      lead: string;
+      oneLine: string;
+      steps: { command: string; text: string }[];
+      byHand: string;
+      /** Shown before the README commands in the fold (clone first). */
+      cloneCommands: { command: string; comment: string }[];
+      copy: string;
+      copied: string;
+      /** "Copy {command}" for screen readers. */
+      copyLabel: string;
+    };
   };
   cta: {
     title: string;

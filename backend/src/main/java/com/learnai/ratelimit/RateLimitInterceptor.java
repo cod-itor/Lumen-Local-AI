@@ -1,6 +1,7 @@
 package com.learnai.ratelimit;
 
 import com.learnai.security.CurrentUser;
+import jakarta.servlet.DispatcherType;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import lombok.RequiredArgsConstructor;
@@ -10,7 +11,11 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.method.HandlerMethod;
 import org.springframework.web.servlet.HandlerInterceptor;
 
-/** Applies {@link RateLimit} buckets before the controller runs. */
+/**
+ * Applies {@link RateLimit} buckets before the controller runs, once per request: the ASYNC re-dispatch of a
+ * streaming answer (SSE, StreamingResponseBody) and ERROR dispatches are not counted again (a second token was taken
+ * after the response had started and cut the account export off).
+ */
 @Component
 @RequiredArgsConstructor
 public class RateLimitInterceptor implements HandlerInterceptor {
@@ -19,7 +24,7 @@ public class RateLimitInterceptor implements HandlerInterceptor {
 
     @Override
     public boolean preHandle(HttpServletRequest req, HttpServletResponse res, Object handler) {
-        if (!(handler instanceof HandlerMethod hm)) return true;
+        if (req.getDispatcherType() != DispatcherType.REQUEST || !(handler instanceof HandlerMethod hm)) return true;
         RateLimit rl = hm.getMethodAnnotation(RateLimit.class);
         if (rl == null) return true;
         for (String name : rl.value()) {

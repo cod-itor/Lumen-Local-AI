@@ -56,7 +56,11 @@ function refreshOnce(): Promise<boolean> {
   return refreshing;
 }
 
-export async function apiFetch(path: string, init: RequestInit = {}, retried = false): Promise<Response> {
+/**
+ * `stayOn401`: an expired session that cannot be refreshed throws `ApiError(401)` instead of leaving for /login
+ * (the page editor keeps the person's text on screen and shows a sign-in banner).
+ */
+export async function apiFetch(path: string, init: RequestInit = {}, retried = false, stayOn401 = false): Promise<Response> {
   const jsonBody = init.body !== undefined && !(init.body instanceof FormData);
   let res: Response;
   try {
@@ -70,7 +74,8 @@ export async function apiFetch(path: string, init: RequestInit = {}, retried = f
     throw new ApiError(0, "NETWORK_ERROR", "Can't reach Lumen. Check that the app is running.");
   }
   if (res.status === 401 && !retried && !NO_REFRESH.has(path.split("?")[0])) {
-    if (await refreshOnce()) return apiFetch(path, init, true);
+    if (await refreshOnce()) return apiFetch(path, init, true, stayOn401);
+    if (stayOn401) throw new ApiError(401, "UNAUTHENTICATED", "Please log in.");
     // Full reload on purpose: drop every in-memory state of the expired session.
     // eslint-disable-next-line @next/next/no-location-assign-relative-destination
     window.location.href = `/login?next=${encodeURIComponent(location.pathname + location.search)}`;

@@ -8,6 +8,7 @@ import { useRef, useState } from "react";
 import { useTheme } from "next-themes";
 import { Icon } from "@/components/icon";
 import { NewDocsChatDialog } from "@/components/documents/new-docs-chat";
+import { NewPagePencil } from "@/components/pages/new-page-pencil";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -196,6 +197,9 @@ function NewForTab() {
         <NewDocsChatDialog open={picking} onOpenChange={setPicking} />
       </>
     );
+  }
+  if (pathname.startsWith("/pages")) {
+    return <NewPagePencil className={cls}>{pencil}</NewPagePencil>;
   }
   if (pathname.startsWith("/image")) {
     return (

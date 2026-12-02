@@ -12,4 +12,6 @@ public interface QuizRepository extends JpaRepository<Quiz, UUID> {
     List<Quiz> findByStepIdOrderByCreatedAtDesc(UUID stepId);
 
     Optional<Quiz> findByIdAndUserId(UUID id, UUID userId);
+
+    List<Quiz> findByUserIdAndStepIdIn(UUID userId, java.util.Collection<UUID> stepIds);
 }

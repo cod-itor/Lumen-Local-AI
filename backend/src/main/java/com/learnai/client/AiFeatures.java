@@ -34,7 +34,9 @@ public class AiFeatures {
         IMAGES("images", null,
                 "Image generation is not installed on this computer. Run ./setup.sh and tick Image generation."),
         BG_REMOVAL("bgRemoval", null,
-                "Background removal is not installed on this computer. Run ./setup.sh and tick Background removal.");
+                "Background removal is not installed on this computer. Run ./setup.sh and tick Background removal."),
+        TRANSLATION("translation", null,
+                "Khmer translation is not installed on this computer. Run ./setup.sh and tick Khmer translation.");
 
         public final String key;
         /** The name in a "not running" message; null for a feature that needs no running program (files only). */

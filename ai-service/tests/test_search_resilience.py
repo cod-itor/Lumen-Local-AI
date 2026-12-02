@@ -161,7 +161,8 @@ def test_engines_refusing_note_replaces_the_generic_ones():
 SNIP = "Cambodia has a tropical monsoon climate with a wet season from May to October and a dry season after it."
 
 
-async def test_brave_links_without_a_host_become_snippet_only(monkeypatch):
+async def test_brave_redirect_links_are_dropped(monkeypatch):
+    """Brave's links are its own "check this link" page with an opaque token: never stored, shown or fetched."""
     body = {
         "results": [
             {"url": "http:///go/v1/AbC?x=1", "engine": "brave", "title": "Weather in Cambodia", "content": SNIP},
@@ -173,7 +174,6 @@ async def test_brave_links_without_a_host_become_snippet_only(monkeypatch):
     _searxng_answers(monkeypatch, body)
     found = await searxng.search("weather cambodia", 1, 10)
     assert [(f["url"], f.get("snippetOnly", False)) for f in found] == [
-        ("https://search.brave.com/go/v1/AbC?x=1", True),
         ("https://en.wikipedia.org/wiki/Climate_of_Cambodia", False),
     ]
 
@@ -198,13 +198,15 @@ def pages(monkeypatch):
 async def test_unusable_pages_fall_back_to_their_snippets(rules, pages):
     found = [
         {"url": "https://weather.example.org/kh", "title": "Cambodia weather", "content": SNIP},
-        {"url": "https://search.brave.com/go/v1/x", "title": "Climate", "content": SNIP, "snippetOnly": True},
+        {"url": "https://climate.example.org/kh", "title": "Climate", "content": SNIP, "snippetOnly": True},
+        {"url": "https://search.brave.com/go/v1/x", "title": "Brave", "content": SNIP, "snippetOnly": True},
         {"url": "https://short.example.org/", "title": "Short", "content": "Too short."},
     ]
     ev = await evidence.gather("weather cambodia", found, rules)
-    assert pages["fetched"] == ["https://weather.example.org/kh", "https://short.example.org/"]  # brave never fetched
+    # the snippet-only row is never fetched; the Brave redirect is dropped before anything uses it
+    assert pages["fetched"] == ["https://weather.example.org/kh", "https://short.example.org/"]
     assert ev.snippets == 2 and ev.pages == 0 and all(c.snippet and c.id == "" for c in ev.chunks)
-    assert {c.url for c in ev.chunks} == {"https://weather.example.org/kh", "https://search.brave.com/go/v1/x"}
+    assert {c.url for c in ev.chunks} == {"https://weather.example.org/kh", "https://climate.example.org/kh"}
     assert ev.chunks[0].text.startswith("Cambodia weather: Cambodia has") or ev.chunks[0].text.startswith("Climate: ")
     weight = float(rules.harness["web"]["snippetWeight"])
     assert all(abs(c.sim - weight) < 1e-9 for c in ev.chunks)  # ranked below a page chunk of the same similarity
@@ -309,7 +311,9 @@ async def test_engine_timeouts_are_tried_once_more(live, monkeypatch, errors, se
     monkeypatch.setattr(evidence, "search_results", search)
     monkeypatch.setattr(evidence, "_fetch_page", fetch)
     monkeypatch.setattr(evidence, "embed", embed)
-    ctx = (await _events(_message(content="what is spring", web=True)))[-1][1]["context"]
+    ctx = (await _events({**_message(content="what is spring", web=True), "disabledRules": ["quality.smart_search"]}))[
+        -1
+    ][1]["context"]
     passing = note is None
     assert calls == (["what is spring", "what is spring"] if passing else ["what is spring"])
     assert ctx["webOutcome"] == outcome and ctx.get("webNote") == note
@@ -342,7 +346,7 @@ def test_snippet_site_name(rules, title, site):
 async def test_snippet_only_sources_show_the_site_not_the_engine(rules, pages):
     found = [
         {
-            "url": "https://search.brave.com/go/v1/x",
+            "url": "https://snippet.example.org/x",
             "title": "Cambodia Current Weather | AccuWeather",
             "content": SNIP,
             "snippetOnly": True,

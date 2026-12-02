@@ -68,6 +68,22 @@ public class TurnContext {
         return u;
     }
 
+    /**
+     * The prepare {@code user} block: {@link #user} plus {@code customInstructions {aboutMe, howToAnswer}}, null when
+     * neither is set and always for a Model Test case. Untrusted user text, never logged; the AI service decides how
+     * it enters the prompt.
+     */
+    public ObjectNode prepareUser(HarnessTurn t) {
+        ObjectNode u = user(t);
+        UserSettings s = settings(t.getUserId());
+        if (t.getTask() == Task.EVAL_CASE || (s.getAboutMe() == null && s.getHowToAnswer() == null)) {
+            u.putNull("customInstructions");
+        } else {
+            u.putObject("customInstructions").put("aboutMe", s.getAboutMe()).put("howToAnswer", s.getHowToAnswer());
+        }
+        return u;
+    }
+
     public ObjectNode provider(ModelProvider p) {
         ObjectNode o = json.createObjectNode().put("kind", p.getKind().name()).put("model", p.getModel());
         o.set("profile", p.getModelProfile());

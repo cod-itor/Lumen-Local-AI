@@ -17,6 +17,9 @@ public interface EvalRunRepository extends JpaRepository<EvalRun, UUID> {
 
     Page<EvalRun> findByUserIdOrderByCreatedAtDesc(UUID userId, Pageable page);
 
+    java.util.List<EvalRun> findByUserIdAndModeAndStatus(UUID userId, com.learnai.entity.enums.EvalMode mode,
+                                                         com.learnai.entity.enums.EvalRunStatus status);
+
     Page<EvalRun> findByUserIdAndProviderIdOrderByCreatedAtDesc(UUID userId, UUID providerId, Pageable page);
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)

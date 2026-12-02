@@ -92,7 +92,7 @@ class WebFallbackTurnTest {
         when(turns.findForUpdate(t.getId())).thenReturn(Optional.of(t));
         when(chats.findForUpdate(chat.getId())).thenReturn(Optional.of(chat));
         when(messages.findById(question.getId())).thenReturn(Optional.of(question));
-        when(messages.save(any())).thenAnswer(i -> i.getArgument(0));
+        when(messages.saveAndFlush(any())).thenAnswer(i -> i.getArgument(0));
         when(messages.findByChatIdOrderByCreatedAtAsc(eq(chat.getId()), any(Limit.class))).thenReturn(List.of(question));
         TurnStore store = new TurnStore(turns, chats, messages, mock(MessageMapper.class), JSON);
 
@@ -101,7 +101,7 @@ class WebFallbackTurnTest {
                         "STOP", null), null);
 
         ArgumentCaptor<Message> saved = ArgumentCaptor.forClass(Message.class);
-        verify(messages, atLeastOnce()).save(saved.capture());
+        verify(messages, atLeastOnce()).saveAndFlush(saved.capture());
         Message a = saved.getAllValues().stream().filter(m -> m.getRole() == MessageRole.ASSISTANT).findFirst()
                 .orElseThrow();
         assertThat(a.getContent()).isEqualTo(ANSWER);
@@ -153,7 +153,8 @@ class WebFallbackTurnTest {
                 {"code":"INTERNAL_ERROR","message":"stop here","retryable":true}"""))));
         TurnRunner runner = new TurnRunner(turns, chats, messages, store, mock(TurnFinalizer.class),
                 mock(TurnOutcomeService.class), new TurnRegistry(), ctx, history, providers, ai,
-                mock(MessageMapper.class), JSON, props(), mock(TaskHandlers.class));
+                mock(MessageMapper.class), JSON, props(), mock(TaskHandlers.class), mock(PageLink.class),
+                mock(com.learnai.service.PageService.class));
         TurnRegistry.Handle h = new TurnRegistry.Handle();
         h.writer = mock(SseWriter.class);
 

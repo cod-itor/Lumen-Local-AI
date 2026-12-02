@@ -19,6 +19,8 @@ import com.learnai.mapper.MessageMapper;
 import com.learnai.repository.ChatRepository;
 import com.learnai.repository.HarnessTurnRepository;
 import com.learnai.repository.MessageRepository;
+import com.learnai.exception.ApiException;
+import com.learnai.service.PageService;
 import com.learnai.service.ProviderService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -57,6 +59,8 @@ public class TurnRunner {
     private final ObjectMapper json;
     private final AppProperties props;
     private final TaskHandlers handlers;
+    private final PageLink pageLink;
+    private final PageService pageService;
 
     public void run(UUID turnId, TurnRegistry.Handle h) {
         SseWriter w = h.writer;
@@ -104,6 +108,18 @@ public class TurnRunner {
                     else taskBlocked(t, d, w);
                     return;
                 }
+                case "page" -> {
+                    outcomes.saveGuardEvents(turnId, d.path("guardEvents"));
+                    if (t.getTask() == Task.MESSAGE) pageAnswer(t, d, w);
+                    else failOpen(turnId, w, "INTERNAL_ERROR", "This task cannot open a page.", false);
+                    return;
+                }
+                case "answer" -> {
+                    outcomes.saveGuardEvents(turnId, d.path("guardEvents"));
+                    if (t.getTask() == Task.MESSAGE) codeAnswer(t, d, w);
+                    else failOpen(turnId, w, "INTERNAL_ERROR", "This task cannot answer at prepare time.", false);
+                    return;
+                }
                 case "abstained" -> {
                     if (t.getTask() == Task.MESSAGE) prepareTimeAnswer(t, d, false, w);
                     else failOpen(turnId, w, "INTERNAL_ERROR", "This task cannot abstain.", false);
@@ -141,7 +157,7 @@ public class TurnRunner {
         JsonNode r = t.getRequest();
         ObjectNode req = json.createObjectNode().put("turnId", t.getId().toString()).put("task", t.getTask().name())
                 .put("attempt", (int) t.getAttempt());
-        req.set("user", ctx.user(t));
+        req.set("user", ctx.prepareUser(t));
         req.set("provider", ctx.provider(p));
         req.set("disabledRules", ctx.disabledRules(t));
         ObjectNode c = req.putObject("chat").put("id", chat.getId().toString()).put("tab", chat.getTab().name());
@@ -153,14 +169,31 @@ public class TurnRunner {
         HistoryBuilder.History hist = history.build(chat.getId(), user == null ? null : user.getParentId());
         req.set("history", json.valueToTree(hist.messages()));
         req.put("previousUserMessage", hist.previousUserMessage());
+        req.set("previousAnswer", previousAnswer(hist.previousAnswer()));
         req.putNull("taskInput");
+        req.set("pages", pageLink.prepareBlock(t, chat));
         return req;
+    }
+
+    /**
+     * Internal (agreed with the AI service): the answer a rewrite chip works on, so the rewritten answer keeps its
+     * citations. {@code sources} as stored in its meta; {@code truncated} when the model was cut by the length limit.
+     */
+    JsonNode previousAnswer(Message m) {
+        if (m == null) return json.nullNode();
+        JsonNode meta = m.getMeta() == null ? json.createObjectNode() : m.getMeta();
+        String finish = meta.path("finishReason").isString() ? meta.get("finishReason").asString() : null;
+        ObjectNode out = json.createObjectNode().put("messageId", m.getId().toString())
+                .put("status", m.getStatus().name()).put("finishReason", finish)
+                .put("truncated", "LENGTH".equals(finish));
+        out.set("sources", meta.path("sources").isArray() ? meta.get("sources") : json.createArrayNode());
+        return out;
     }
 
     private ObjectNode taskRequest(HarnessTurn t, ModelProvider p) {
         ObjectNode req = json.createObjectNode().put("turnId", t.getId().toString()).put("task", t.getTask().name())
                 .put("attempt", (int) t.getAttempt());
-        req.set("user", ctx.user(t));
+        req.set("user", ctx.prepareUser(t));
         req.set("provider", ctx.provider(p));
         req.set("disabledRules", ctx.disabledRules(t));
         req.putNull("chat");
@@ -178,6 +211,7 @@ public class TurnRunner {
             cancelIfOpen(t.getId(), w);
             return;
         }
+        outcomes.taskEffects(t.getId());
         outcomes.writeMetrics(t.getId(), null, null, null);
         Map<String, Object> ev = new LinkedHashMap<>();
         ev.put("action", d.path("action").asString("BLOCK"));
@@ -185,6 +219,113 @@ public class TurnRunner {
         ev.put("refusal", d.path("content").asString(""));
         ev.put("categories", d.path("categories"));
         w.finish("blocked", ev);
+    }
+
+    /**
+     * The prepare stream ended with `page` (§6.13 "Chat link"): the fixed reply is saved as a COMPLETE message with
+     * `meta.page`. CREATE also makes the page, in the same transaction as the message.
+     */
+    private void pageAnswer(HarnessTurn t, JsonNode d, SseWriter w) {
+        UUID id = t.getId();
+        String action = d.path("action").asString("");
+        JsonNode context = d.path("context");
+        UUID editPage = PageLink.editPageId(t);
+        if ("CREATE".equals(action) && !pageService.canCreate(t.getUserId())) {
+            failOpen(id, w, "QUOTA_EXCEEDED", "Your account has no room for another page.", true);
+            return;
+        }
+        ObjectNode guard = json.createObjectNode()
+                .put("action", context.path("inputGuard").path("action").asString("ALLOW"));
+        guard.set("categories", json.createArrayNode());
+        guard.put("profile", ctx.guardProfile(t, ctx.settings(t.getUserId())).name());
+        ObjectNode grounding = json.createObjectNode().put("level", "NOT_APPLICABLE").put("supportedRatio", 0)
+                .put("removedUrls", 0).put("removedCitations", 0).put("hasSpecificFacts", false);
+        grounding.putArray("sentences");
+        MessageDto msg;
+        try {
+            msg = store.applyMessage(id, PREP, TurnStatus.COMPLETED, context, turn -> {
+                ObjectNode ref = json.createObjectNode();
+                switch (action) {
+                    case "CREATE" -> ref.put("pageId", (d.path("fromChat").isObject()
+                            ? pageService.createFromChat(turn.getUserId(), turn.getChatId(), turn.getUserMessageId(),
+                                    d.path("fromChat").path("title").asString(""))
+                            : d.path("fromMessage").isObject()
+                            ? pageService.createFromMessage(turn.getUserId(), turn.getChatId(),
+                                    uuidOrNull(d.path("fromMessage").path("messageId")),
+                                    d.path("fromMessage").path("title").asString(""))
+                            : pageService.createForChat(turn.getUserId(), turn.getChatId(),
+                                    d.path("plan").isObject() ? d.get("plan") : null, d.path("request").asString("")))
+                            .toString());
+                    case "INSTRUCT", "ASK_TARGET" -> {
+                        if (editPage == null) ref.putNull("pageId");
+                        else ref.put("pageId", editPage.toString());
+                    }
+                    default -> throw new IllegalStateException("unknown page action " + action);
+                }
+                ref.put("action", action);
+                if ("INSTRUCT".equals(action)) {
+                    ref.set("instruction", d.path("instruction"));
+                    ref.put("groupId", UUID.randomUUID().toString());
+                }
+                return new TurnStore.MessageResult(d.path("content").asString(""),
+                        d.path("originalContent").asString(null), d.path("translations"), MessageStatus.COMPLETE, guard,
+                        grounding, d.path("suggestions"), null, null, null, ref);
+            });
+        } catch (ApiException e) {
+            failOpen(id, w, e.getCode(), e.getMessage(), true);
+            return;
+        }
+        if (msg == null) {
+            cancelIfOpen(id, w);
+            return;
+        }
+        outcomes.writeMetrics(id, null, null, null);
+        w.finish("done", new com.learnai.dto.response.TurnResult(id, Task.MESSAGE, TurnStatus.COMPLETED, msg, null,
+                null, null));
+    }
+
+    /**
+     * Internal `answer`: the AI service answered in code with no model call ("in khmer" on the earlier answer, or the
+     * fixed "translation is not installed" text). Saved as a normal COMPLETE answer with the event's sources;
+     * {@code fromMessageId} is kept as meta.translatedFrom only when it is a message of this chat.
+     */
+    private void codeAnswer(HarnessTurn t, JsonNode d, SseWriter w) {
+        UUID id = t.getId();
+        if (!d.path("content").isString() || d.get("content").asString().isBlank()) {
+            failOpen(id, w, "INTERNAL_ERROR", "The AI service sent an empty answer.", true);
+            return;
+        }
+        ObjectNode context = d.path("context").isObject() ? (ObjectNode) d.get("context").deepCopy()
+                : json.createObjectNode();
+        context.set("sources", d.path("sources").isArray() ? d.get("sources") : json.createArrayNode());
+        UUID from = uuidOrNull(d.path("fromMessageId"));
+        if (from != null && messages.findById(from).filter(m -> m.getChatId().equals(t.getChatId())).isEmpty()) {
+            from = null;
+        }
+        ObjectNode guard = json.createObjectNode()
+                .put("action", context.path("inputGuard").path("action").asString("ALLOW"));
+        guard.set("categories", json.createArrayNode());
+        guard.put("profile", ctx.guardProfile(t, ctx.settings(t.getUserId())).name());
+        MessageDto msg = store.applyMessage(id, PREP, TurnStatus.COMPLETED, new TurnStore.MessageResult(
+                d.path("content").asString(), d.path("originalContent").asString(null),
+                d.path("translations").isObject() ? d.get("translations") : json.createObjectNode(),
+                MessageStatus.COMPLETE, guard, null, json.createArrayNode(), null, null, null, null, from), context);
+        if (msg == null) {
+            cancelIfOpen(id, w);
+            return;
+        }
+        outcomes.writeMetrics(id, null, null, null);
+        w.finish("done", new com.learnai.dto.response.TurnResult(id, Task.MESSAGE, TurnStatus.COMPLETED, msg, null,
+                null, null));
+    }
+
+    private static UUID uuidOrNull(JsonNode n) {
+        if (n == null || !n.isString()) return null;
+        try {
+            return UUID.fromString(n.asString());
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
     }
 
     /** `blocked` / `abstained` decided at prepare time: saved through the MESSAGE handler (§7.3). */
@@ -279,6 +420,8 @@ public class TurnRunner {
                 switch (ev.name()) {
                     case "queued" -> w.send("status", Map.of("stage", "QUEUED",
                             "detail", String.valueOf(d.path("position").asInt())));
+                    // LOADING_MODEL: the model is not in memory yet, the first token comes late.
+                    case "status" -> w.send("status", StatusRelay.publicStatus(d, json));
                     case "token" -> {
                         String text = d.path("text").asString("");
                         buf.append(text);

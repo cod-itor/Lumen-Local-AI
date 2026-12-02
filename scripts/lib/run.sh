@@ -212,16 +212,24 @@ rebuild_website() { # 0 rebuilt, 1 failed (old build restored when there was one
   rm -rf "$old"
   [ -d frontend/.next ] && mv frontend/.next "$old"
   mkdir -p "$(dirname "$log")"
+  stamp_begin frontend
   if (cd frontend && env -u NEXT_PUBLIC_LUMEN_DEMO -u NODE_ENV "${CLEAN_ENV[@]}" PATH="$(dirname "$S_NODE"):$PATH" ./node_modules/.bin/next build) >"$log" 2>&1; then
     rm -rf "$old"
-    mkdir -p "$(dirname "$(state_file stamps/frontend)")"
-    : >"$(state_file stamps/frontend)"
+    stamp_commit frontend
     return 0
   fi
+  stamp_drop frontend
   rm -rf frontend/.next
   [ -d "$old" ] && mv "$old" frontend/.next
   grep -qiE 'fetch.*font|fonts\.(googleapis|gstatic)|ENOTFOUND|getaddrinfo' "$log" && return 2
   return 1
+}
+
+# build_error <log>: the first error line of a failed build, shortened and with secrets removed
+build_error() {
+  local l
+  l=$(grep -m 1 -E '(^|[^A-Za-z])(error|ERROR|Error)([ :]|$)' "$1" 2>/dev/null | redact | sed -E 's/^[[:space:]]+//' | cut -c1-200)
+  printf '%s' "${l:-see the log}"
 }
 
 rebuild_backend() { # 0 rebuilt, 1 failed (old jar kept), 2 needs the internet
@@ -230,11 +238,12 @@ rebuild_backend() { # 0 rebuilt, 1 failed (old jar kept), 2 needs the internet
   say "  The backend build is older than the code: rebuilding it now (about 1 minute, nothing is installed)…"
   [ "$LUMEN_DRY_RUN" = 1 ] && { printf '    [dry run] sh ./mvnw -o -q -DskipTests package\n'; return 0; }
   mkdir -p "$(dirname "$log")"
+  stamp_begin backend
   if (cd backend && env "${CLEAN_ENV[@]}" JAVA_HOME="$S_JAVA_HOME" sh ./mvnw -o -q -DskipTests package) >"$log" 2>&1; then
-    mkdir -p "$(dirname "$(state_file stamps/backend)")"
-    : >"$(state_file stamps/backend)"
+    stamp_commit backend
     return 0
   fi
+  stamp_drop backend
   grep -qE 'offline mode|Cannot access .* in offline|could not be resolved' "$log" && return 2
   return 1
 }
@@ -421,8 +430,73 @@ ollama_users() {
   printf '%s' "$out"
 }
 
+# first_run_setup: start.sh on a computer where setup never ran. On a terminal it runs ./setup.sh, then starts
+# again with what was chosen; without one it asks nothing and stops. --check only says so.
+first_run_setup() {
+  local rc args=(--no-start)
+  if [ "${OPT_CHECK:-0}" = 1 ]; then
+    print_problems stop fix
+    say ""
+    say "Result: Lumen has not been set up on this computer yet. Next: ./setup.sh (on a terminal, ./start.sh runs it for you)"
+    return 1
+  fi
+  if ! can_ask; then
+    say ""
+    line_bad "LUMEN-NEEDS-SETUP  Lumen has not been set up on this computer yet."
+    say "      Why:  Setup asks which features to install, and there is no keyboard here to answer (a script, a pipe or CI)."
+    say "      Do:   Run ./setup.sh in a terminal (or ./setup.sh --yes for the recommended choice without questions), then ./start.sh"
+    say ""
+    say "Lumen was not started."
+    return 1
+  fi
+  say ""
+  say "Lumen has not been set up on this computer yet, starting setup"
+  [ "${LUMEN_NO_COLOR:-0}" = 1 ] && args+=(--no-color)
+  [ "$LUMEN_DRY_RUN" = 1 ] && args+=(--dry-run)
+  bash "$LUMEN_ROOT/setup.sh" "${args[@]}"
+  rc=$?
+  [ "$LUMEN_DRY_RUN" = 1 ] && return "$rc"
+  if [ "$rc" != 0 ] || ! state_get choices features >/dev/null 2>&1; then
+    say ""
+    say "Setup did not finish, so Lumen was not started (nothing was started)."
+    say "  Next: ./setup.sh (it repeats only what is missing), then ./start.sh"
+    return 1
+  fi
+  say ""
+  say "Setup is done. Starting Lumen…"
+  exec bash "$LUMEN_ROOT/start.sh" ${START_ARGS[@]+"${START_ARGS[@]}"} --no-setup
+}
+
+# start_check_report <need_ollama> <need_search>: what ./start.sh would do now, without doing it (start.sh --check)
+start_check_report() {
+  local s
+  title "Lumen start check (nothing is changed)"
+  case $S_FRONT_BUILD in
+    current) row ok Website "built, matches the code" ;;
+    stale) row warn Website "older than the code: start rebuilds it (1 to 3 minutes; needs the internet once for fonts)" ;;
+    *) row bad Website "not built" ;;
+  esac
+  case $S_JAR in
+    current) row ok Backend "built, matches the code" ;;
+    stale) row warn Backend "older than the code: start rebuilds it (about 1 minute, offline)" ;;
+    *) row bad Backend "not built" ;;
+  esac
+  row info Starts "database$([ "$2" = 1 ] && echo ', search')$([ "$1" = 1 ] && echo ', Ollama'), AI service, backend, website"
+  print_problems stop fix
+  for s in ${P_LEVEL[@]+"${!P_LEVEL[@]}"}; do
+    [ "${P_LEVEL[$s]}" = warn ] && case ${P_CODE[$s]} in LUMEN-NOT-RECORDED | LUMEN-MODEL-* | LUMEN-SEARCH-MISSING | LUMEN-SEARCH-SETTINGS-OLD | LUMEN-MEM-* | LUMEN-SWAP-HEAVY) print_problem "$s" ;; esac
+  done
+  say ""
+  if [ "$(problem_count stop)" -gt 0 ] || [ "$(problem_count fix)" -gt 0 ]; then
+    say "Result: ./start.sh would not start Lumen now: fix the problems marked $M_BAD above first."
+    return 1
+  fi
+  say "Result: ./start.sh can start Lumen. Next: ./start.sh"
+  return 0
+}
+
 start_main() {
-  local need_ollama=0 need_search=0 choices services before s rc legacy=0 c
+  local need_ollama=0 need_search=0 choices services before s rc legacy=0 c log
   say "Lumen start: checking (a few seconds)…"
   problems_reset
   scan_computer
@@ -483,15 +557,22 @@ start_main() {
   problem_drop LUMEN-DOCKER-NEVER-OPENED
   [ "$need_ollama" = 0 ] && problem_drop LUMEN-TOOL-OLLAMA
   [ "$S_JAR" = current ] && problem_drop LUMEN-JAVA-NO-JDK
+  # Setup never ran here (no record of it, and what it makes is missing): setup runs first. A record that exists,
+  # or an older install with everything in place, keeps the messages below.
+  if [ "$legacy" = 1 ] && has_problem LUMEN-NOT-SET-UP && [ "${OPT_NO_SETUP:-0}" != 1 ] && [ "$(problem_count stop)" = 0 ]; then
+    first_run_setup
+    return $?
+  fi
+  [ "${OPT_CHECK:-0}" = 1 ] && { start_check_report "$need_ollama" "$need_search"; return $?; }
   if [ "$(problem_count stop)" -gt 0 ] || [ "$(problem_count fix)" -gt 0 ]; then
     print_problems stop fix
-    for s in ${P_LEVEL[@]+"${!P_LEVEL[@]}"}; do [ "${P_LEVEL[$s]}" = warn ] && case ${P_CODE[$s]} in LUMEN-NOT-RECORDED | LUMEN-MODEL-* | LUMEN-SEARCH-MISSING) print_problem "$s" ;; esac; done
+    for s in ${P_LEVEL[@]+"${!P_LEVEL[@]}"}; do [ "${P_LEVEL[$s]}" = warn ] && case ${P_CODE[$s]} in LUMEN-NOT-RECORDED | LUMEN-MODEL-* | LUMEN-SEARCH-MISSING | LUMEN-SEARCH-SETTINGS-OLD) print_problem "$s" ;; esac; done
     say ""
     say "Lumen was not started."
     return 1
   fi
   for s in ${P_LEVEL[@]+"${!P_LEVEL[@]}"}; do
-    case ${P_CODE[$s]} in LUMEN-NOT-RECORDED | LUMEN-MODEL-* | LUMEN-SEARCH-MISSING | LUMEN-MEM-* | LUMEN-SWAP-HEAVY | LUMEN-ENV-OLLAMA-ORIGINS) print_problem "$s" ;; esac
+    case ${P_CODE[$s]} in LUMEN-NOT-RECORDED | LUMEN-MODEL-* | LUMEN-SEARCH-MISSING | LUMEN-SEARCH-SETTINGS-OLD | LUMEN-MEM-* | LUMEN-SWAP-HEAVY | LUMEN-ENV-OLLAMA-ORIGINS) print_problem "$s" ;; esac
   done
   if ! lock_take; then
     say "./setup.sh or another ./start.sh is busy in this folder (pid ${LOCK_HOLDER:-?}). Wait for it to finish, then run ./start.sh again."
@@ -505,23 +586,28 @@ start_main() {
   [ -f "$RUN_FILE" ] && rm -f "$RUN_FILE"
   started_add owner $$
 
-  # Builds that are older than the code (offline rebuild, after saying so)
+  # Builds that are older than the code (offline rebuild, after saying so). A build that fails never leaves the person
+  # with nothing: the previous build is kept and started, with a warning naming the error (no question, so this also
+  # works without a terminal). Only when there is no previous build does start stop.
   if [ "$S_FRONT_BUILD" = stale ]; then
     rebuild_website
     rc=$?
     if [ "$rc" = 0 ]; then line_ok "Website rebuilt"
     else
+      log=$(state_file logs/website-build.log)
       if [ "$rc" = 2 ]; then
         problem warn LUMEN-BUILD-OFFLINE "The website needs rebuilding, and that needs the internet once (it fetches its fonts)." \
-          "The code changed since the last build, and this computer is offline." "Connect to the internet and run ./start.sh again."
+          "The code changed since the last build, and this computer is offline." "Connect to the internet and restart Lumen (it tries the build again)."
       else
-        problem warn LUMEN-BUILD-FAILED "The website could not be rebuilt." "See $(state_file logs/website-build.log)." "Run ./setup.sh; it shows the reason."
+        problem warn LUMEN-BUILD-FAILED "The website could not be rebuilt: $(build_error "$log")" \
+          "The code changed since the last build and does not build now (or it was being edited during the build)." \
+          "See the whole error: tail -n 40 \"$log\". Fix it, then restart Lumen (it tries the build again)."
       fi
       print_problem $((${#P_CODE[@]} - 1))
-      if [ -f frontend/.next/BUILD_ID ] && { [ "$LUMEN_DRY_RUN" = 1 ] || ask_yes_no "  Start with the old version of the website instead?" y; }; then
-        say "  Starting the old version of the website (built before the latest changes)."
+      if [ -f frontend/.next/BUILD_ID ]; then
+        line_warn "Starting the previous version of the website (built before the latest changes)."
       else
-        start_cleanup; say "Lumen was not started."; return 1
+        start_cleanup; say "There is no previous website build to start instead. Lumen was not started."; return 1
       fi
     fi
   fi
@@ -530,17 +616,20 @@ start_main() {
     rc=$?
     if [ "$rc" = 0 ]; then line_ok "Backend rebuilt"
     else
+      log=$(state_file logs/backend-build.log)
       if [ "$rc" = 2 ]; then
         problem warn LUMEN-BUILD-OFFLINE-BACKEND "The backend needs rebuilding, and that needs the internet once (new libraries)." \
           "The code changed since the last build." "Connect to the internet and run ./setup.sh."
       else
-        problem warn LUMEN-BUILD-FAILED-BACKEND "The backend could not be rebuilt." "See $(state_file logs/backend-build.log)." "Run ./setup.sh; it shows the reason."
+        problem warn LUMEN-BUILD-FAILED-BACKEND "The backend could not be rebuilt: $(build_error "$log")" \
+          "The code changed since the last build and does not build now (or it was being edited during the build)." \
+          "See the whole error: tail -n 40 \"$log\". Fix it, then restart Lumen (it tries the build again)."
       fi
       print_problem $((${#P_CODE[@]} - 1))
-      if [ -f "$S_JAR_PATH" ] && { [ "$LUMEN_DRY_RUN" = 1 ] || ask_yes_no "  Start with the old version of the backend instead?" y; }; then
-        say "  Starting the old version of the backend (built before the latest changes)."
+      if [ -f "$S_JAR_PATH" ]; then
+        line_warn "Starting the previous version of the backend (built before the latest changes)."
       else
-        start_cleanup; say "Lumen was not started."; return 1
+        start_cleanup; say "There is no previous backend build to start instead. Lumen was not started."; return 1
       fi
     fi
   fi

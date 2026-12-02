@@ -201,6 +201,12 @@ rules:
     description:
       EN: "Searches the web for questions about facts and current events and answers from what it finds."
       KM: "ស្វែងរកលើបណ្តាញសម្រាប់សំណួរអំពីការពិត និងព្រឹត្តិការណ៍បច្ចុប្បន្ន ហើយឆ្លើយពីអ្វីដែលរកឃើញ។"
+  quality.smart_search:
+    group: QUALITY
+    title: { EN: "Search only when needed", KM: "ស្វែងរកតែពេលចាំបាច់" }   # KM: review
+    description:
+      EN: "Answers general knowledge from the model and searches the web for current, local or very specific facts. Turn it off to search every fact question."
+      KM: "ឆ្លើយចំណេះដឹងទូទៅពីម៉ូដែល ហើយស្វែងរកលើបណ្តាញសម្រាប់ការពិតបច្ចុប្បន្ន ក្នុងស្រុក ឬជាក់លាក់ខ្លាំង។ បិទវាដើម្បីស្វែងរករាល់សំណួរអំពីការពិត។"   # KM: review
   quality.follow_up_context:
     group: QUALITY
     title: { EN: "Understanding follow-up questions", KM: "ការយល់សំណួរបន្ត" }
@@ -243,6 +249,12 @@ rules:
     description:
       EN: "Answers a broad question with a short overview followed by headings and bullet points."
       KM: "ឆ្លើយសំណួរទូលំទូលាយដោយសេចក្តីសង្ខេបខ្លី បន្ទាប់មកចំណងជើង និងចំណុចសំខាន់ៗ។"
+  quality.custom_instructions:
+    group: QUALITY
+    title: { EN: "Use my custom instructions", KM: "ប្រើការណែនាំផ្ទាល់ខ្លួនរបស់ខ្ញុំ" }   # KM: review
+    description:
+      EN: "Adds what you wrote in Settings (About me, How to answer) to chat answers. It never changes the safety rules, sources, links or the answer language. Off: chat answers ignore it."
+      KM: "បន្ថែមអ្វីដែលអ្នកបានសរសេរក្នុងការកំណត់ (អំពីខ្ញុំ របៀបឆ្លើយ) ទៅក្នុងចម្លើយក្នុងការជជែក។ វាមិនដែលផ្លាស់ប្តូរច្បាប់សុវត្ថិភាព ប្រភព តំណ ឬភាសាចម្លើយទេ។ បិទ៖ ចម្លើយក្នុងការជជែកមិនប្រើវាទេ។"   # KM: review
   quality.tools:
     group: QUALITY
     title: { EN: "Calculator and dates", KM: "ម៉ាស៊ីនគិតលេខ និងកាលបរិច្ឆេទ" }
@@ -279,6 +291,24 @@ rules:
     description:
       EN: "Checks the earlier answer against fresh sources and says plainly whether it was right."
       KM: "ពិនិត្យចម្លើយមុនជាមួយប្រភពថ្មី ហើយប្រាប់យ៉ាងច្បាស់ថាវាត្រឹមត្រូវឬអត់។"
+  quality.page_open:
+    group: QUALITY
+    title: { EN: "Write documents as pages", KM: "សរសេរឯកសារជាទំព័រ" }   # KM: review
+    description:
+      EN: "When you ask for an essay, report, assignment, study notes, article, CV or cover letter, Lumen opens a page and writes it there. An email, a message or a short letter stays in the chat. Off: it answers in the chat."
+      KM: "ពេលអ្នកស្នើសុំតែងសេចក្តី របាយការណ៍ កិច្ចការ កំណត់ត្រាសិក្សា អត្ថបទ ប្រវត្តិរូប ឬលិខិតអមពាក្យសុំការងារ Lumen បើកទំព័រមួយ ហើយសរសេរវានៅទីនោះ។ អ៊ីមែល សារ ឬលិខិតខ្លីនៅតែក្នុងការជជែក។ បិទ៖ វាឆ្លើយក្នុងការជជែក។"   # KM: review
+  quality.page_checks:
+    group: QUALITY
+    title: { EN: "Check page sections for repeats and length", KM: "ពិនិត្យផ្នែកនៃទំព័រ រកការនិយាយដដែលៗ និងប្រវែង" }   # KM: review
+    description:
+      EN: "Asks the model once more when a section it wrote for a page repeats earlier sections or is much too short."
+      KM: "សួរម៉ូដែលម្តងទៀត ពេលផ្នែកដែលវាសរសេរសម្រាប់ទំព័រ និយាយដដែលៗនូវផ្នែកមុនៗ ឬខ្លីពេក។"   # KM: review
+  quality.false_limits:
+    group: QUALITY
+    title: { EN: "Answer from search results", KM: "ឆ្លើយពីលទ្ធផលស្វែងរក" }   # KM: review
+    description:
+      EN: "Asks the model once more when it says it cannot search the web although search results were found."
+      KM: "សួរម៉ូដែលម្តងទៀត ពេលវានិយាយថាវាមិនអាចស្វែងរកលើអ៊ីនធឺណិតបាន ទោះបីជាមានលទ្ធផលស្វែងរកក៏ដោយ។"   # KM: review
 
   # ------------------------------------------------------------------ Answer quality: always on (read-only)
   system.reasoning_removal:

@@ -72,7 +72,8 @@ def test_pages_are_ordered_by_rank_and_trust(rules):
         {"url": "https://www.booking.com/a", "title": "4"},
     ]
     urls = [p["url"] for p in evidence.pick_pages(res, rules)]
-    assert urls == [res[2]["url"], res[0]["url"], res[3]["url"]]  # block-list page never read
+    # block-list page never read; the LOW booking page not while 2 others are there (trust.dropLowWhenOthers 2)
+    assert urls == [res[2]["url"], res[0]["url"]]
 
 
 def test_current_info_questions_prefer_fresh_pages(rules):

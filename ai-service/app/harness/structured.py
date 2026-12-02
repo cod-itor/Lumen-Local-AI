@@ -56,6 +56,8 @@ def task_text(task: str, ti: dict[str, Any]) -> str:
         )
     if task == "QUIZ":
         return f"LESSON:\n{ti.get('lesson') or ''}"
+    if task == "PAGE_CONTINUE":  # the full prompt block is built in app/harness/page_edit.py
+        return str(ti.get("before") or "")[-2000:]
     return str(ti.get("text") or "")
 
 
@@ -67,6 +69,10 @@ def guarded_text(task: str, ti: dict[str, Any]) -> tuple[str, str] | None:
         )
     if task in ("LEARN_QUESTION", "LEARN_PLAN"):
         return str(ti.get("goal") or ""), "TEXT"
+    if task == "PAGE_EDIT":  # the person's instruction and the passage; before / after / page are untrusted context
+        return " ".join([str(ti.get("instruction") or ""), str(ti.get("text") or "")]).strip(), "TEXT"
+    if task == "PAGE_CONTINUE":  # the end of the text being continued
+        return str(ti.get("before") or "")[-1400:], "TEXT"
     return None
 
 
@@ -228,6 +234,63 @@ def keep_subject(request: str, prompt: str, r: Rules) -> str:
     return f"{' '.join(subject_words(request, r))}. {prompt}" if lost_subject(request, prompt, r) else prompt
 
 
+def outline_kind(title: str, r: Rules) -> int | None:
+    """-1 an opening section, k a closing group (0 Conclusion, 1 References), None a body section."""
+    lim = ((r.harness.get("pages") or {}).get("outline")) or {}
+    if any(p.search(title) for p in r.patterns.get("pages.outline.opening", [])):
+        return -1
+    for k in range(len(lim.get("closing") or [])):
+        if any(p.search(title) for p in r.patterns.get(f"pages.outline.closing.{k}", [])):
+            return k
+    return None
+
+
+def outline_frame(sections: list[dict[str, Any]], frame: dict[str, Any], hi: int, r: Rules) -> list[dict[str, Any]]:
+    """Exactly one opening and one closing section when the plan's template has them (owner 2026-12-02: a report
+    outline ended with "Government Initiatives", no Conclusion): a missing one is added by code from the template
+    (its title and brief), keeping at most `hi` sections (body sections give way)."""
+    if len(sections) <= 1 or not frame:
+        return sections
+    kinds = [outline_kind(str(s.get("title") or ""), r) for s in sections]
+    out = list(sections)
+    opening, closing = frame.get("opening"), frame.get("closing")
+    if isinstance(opening, dict) and -1 not in kinds:
+        out.insert(0, opening)
+    if isinstance(closing, dict) and 0 not in kinds:
+        refs = [i for i, s in enumerate(out) if outline_kind(str(s.get("title") or ""), r) not in (None, -1, 0)]
+        out.insert(refs[0] if refs else len(out), closing)  # before References
+    while len(out) > max(hi, 2):  # drop the last body section to stay inside the plan's range
+        body = [i for i, s in enumerate(out) if outline_kind(str(s.get("title") or ""), r) is None]
+        if not body:
+            break
+        out.pop(body[-1])
+    return out
+
+
+def outline_order(sections: list[dict[str, Any]], r: Rules) -> list[dict[str, Any]]:
+    """Opening section first, closing sections last (Conclusion, then References), at most one of each kind
+    (rules/harness.yaml → pages.outline.opening / closing). The rest keep the model's order."""
+
+    def kind(title: str) -> int | None:
+        return outline_kind(title, r)
+
+    opening: list[dict[str, Any]] = []
+    body: list[dict[str, Any]] = []
+    closing: dict[int, dict[str, Any]] = {}
+    for s in sections:
+        k = kind(str(s.get("title") or ""))
+        if k is None:
+            body.append(s)
+        elif k == -1:
+            if not opening:
+                opening.append(s)
+        elif k not in closing:
+            closing[k] = s
+    if len(sections) <= 1:
+        return sections
+    return opening + body + [closing[k] for k in sorted(closing)]
+
+
 def semantic(schema_id: str, obj: dict[str, Any], ti: dict[str, Any], r: Rules) -> tuple[dict[str, Any], list[str]]:
     """RULES.md §5 semantic checks. Returns (possibly cleaned data, errors)."""
     errors: list[str] = []
@@ -285,6 +348,42 @@ def semantic(schema_id: str, obj: dict[str, Any], ti: dict[str, Any], r: Rules) 
                 errors.append(f"$.steps[{i}].title: at most 8 words")
             if not 2 <= len(s.get("objectives") or []) <= 4:
                 errors.append(f"$.steps[{i}].objectives: 2 to 4 items")
+        if _has_url(obj):
+            errors.append("$: no links allowed")
+    elif schema_id == "page_outline":  # rules/harness.yaml → pages.outline; the range comes from the plan
+        lim = ((r.harness.get("pages") or {}).get("outline")) or {}
+        rng = ti.get("sections") or {}
+        lo, hi = int(rng.get("min") or 1), int(rng.get("max") or 8)
+
+        def tidy(s: Any) -> str:  # "1. Intro", "Section 2: Causes", "**Causes**" → the title alone
+            s = re.sub(r"^\s*(?:(?:section|part)\s*\d+\s*[:.\-–]?\s*|\d+\s*[.):\-–]\s*)", "", str(s or ""), flags=re.I)
+            return s.strip().strip("*_#\"'").strip()
+
+        sections = [
+            {
+                "title": tidy(s.get("title")),
+                "brief": str(s.get("brief") or "").strip(),
+                "points": [str(p).strip() for p in s.get("points") or [] if str(p).strip()][:4],
+            }
+            for s in obj.get("sections") or []
+        ]
+        sections = outline_order(sections, r)[:hi]  # more than the plan allows: code keeps the first ones
+        sections = outline_frame(sections, ti.get("frame") or {}, hi, r)
+        obj = {"title": tidy(obj.get("title")), "sections": sections}
+        if len(sections) < lo:
+            errors.append(f"$.sections: at least {lo} sections, got {len(sections)}")
+        if not obj["title"] or _words(obj["title"]) > int(lim.get("titleMaxWords", 12)):
+            errors.append(f"$.title: 1 to {lim.get('titleMaxWords', 12)} words")
+        titles = [_norm(s["title"]) for s in sections]
+        if len(set(titles)) != len(titles):
+            errors.append("$.sections: section titles must be different")
+        for i, s in enumerate(sections):
+            if not s["title"] or _words(s["title"]) > int(lim.get("sectionTitleMaxWords", 10)):
+                errors.append(f"$.sections[{i}].title: 1 to {lim.get('sectionTitleMaxWords', 10)} words")
+            if not s["brief"]:
+                errors.append(f"$.sections[{i}].brief: one sentence")
+            if not s["points"]:
+                errors.append(f"$.sections[{i}].points: 2 to 4 short phrases")
         if _has_url(obj):
             errors.append("$: no links allowed")
     elif schema_id == "quiz":

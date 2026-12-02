@@ -169,6 +169,13 @@ temp_dir() { local t=${TMPDIR:-/tmp}; echo "${t%/}"; }
 file_mode() { stat -f %Lp "$1" 2>/dev/null || stat -c %a "$1" 2>/dev/null; }
 file_owner() { stat -f %Su "$1" 2>/dev/null || stat -c %U "$1" 2>/dev/null; }
 file_mtime() { stat -f %m "$1" 2>/dev/null || stat -c %Y "$1" 2>/dev/null || echo 0; }
+# iso_epoch <2026-12-02T03:41:05.123Z>: seconds since 1970 (UTC times as Docker gives them); fails when unreadable
+iso_epoch() {
+  local t=${1%%.*}
+  t=${t%Z}
+  date -u -j -f '%Y-%m-%dT%H:%M:%S' "$t" +%s 2>/dev/null || date -u -d "${t}Z" +%s 2>/dev/null
+}
+file_ctime() { stat -f %c "$1" 2>/dev/null || stat -c %Z "$1" 2>/dev/null || echo 0; }
 
 # port_owner <port>: empty when free; "<pid> <command>" when held; "? another user or the system" when the
 # port answers but lsof cannot see the program. LUMEN_FAKE_PORT_BUSY=3000,8080 (or 3000:name) fakes a holder.
@@ -391,6 +398,12 @@ state_put() { # <file> <key> <value> — atomic rewrite of that one key
   printf '%s=%s\n' "$2" "$v" >>"$tmp"
   mv "$tmp" "$f"
 }
+
+# Build stamps are dated when a build starts, so a file edited while it runs still counts as newer than the build.
+# stamp_begin <name> before the build, stamp_commit <name> after it worked, stamp_drop <name> after it failed.
+stamp_begin() { mkdir -p "$(state_file stamps)" && : >"$(state_file "stamps/$1.new")"; }
+stamp_commit() { mv -f "$(state_file "stamps/$1.new")" "$(state_file "stamps/$1")" 2>/dev/null || : >"$(state_file "stamps/$1")"; }
+stamp_drop() { rm -f "$(state_file "stamps/$1.new")"; }
 
 # ---------------------------------------------------------------- lock (two setups at once must not collide)
 

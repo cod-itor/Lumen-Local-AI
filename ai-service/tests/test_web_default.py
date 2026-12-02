@@ -112,8 +112,18 @@ def _statuses(events) -> list[dict]:
 )
 async def test_questions_that_need_no_search_skip_it(live, web, content, history):
     events = await _events(_req(content, history))
-    ctx = _last(events)
-    assert ctx["webOutcome"] == "SKIPPED" and ctx["pipeline"] == "CHAT"
+    if events[-1][0] == "answer":  # "answer in Khmer" on an earlier answer: translated by code (owner, 2026-12-02)
+        # a bare calculation or date question: the tool result written by code, no model call (owner, 2026-12-02)
+        # "who are you": the fixed identity answer by code (owner QA 2026-12-02)
+        ctx_a = events[-1][1]["context"]
+        assert (
+            content in ("answer in Khmer", "translate that into Khmer", "ជាភាសាខ្មែរ")
+            or (ctx_a.get("toolAnswer") and ctx_a["webOutcome"] == "SKIPPED")
+            or ctx_a.get("identityAnswer")
+        )
+    else:
+        ctx = _last(events)
+        assert ctx["webOutcome"] == "SKIPPED" and ctx["pipeline"] == "CHAT"
     assert web["searched"] == 0 and all("web" not in s for s in _statuses(events))
     assert all(s["stage"] not in ("SEARCHING", "READING") for s in _statuses(events))
 
@@ -135,7 +145,7 @@ async def test_questions_that_need_no_search_skip_it(live, web, content, history
         ("How many days until Khmer New Year?", None),
         ("summarize the history of Angkor Wat", EARLIER),
         ("តើអង្គរវត្តជាអ្វី", None),
-        ("jg som pnyol pi photosynthesis", None),
+        ("jg som pnyol pi angkor wat", None),
         ("search the web for the history of Angkor Wat", EARLIER),  # an explicit request
         ("check the web", EARLIER),  # searches the earlier question
     ],
@@ -441,8 +451,9 @@ async def test_a_calculation_with_a_fact_searches(live, web, content):
 
 @pytest.mark.parametrize("content", ["What is 15% of 240?", "calculate 1234 * 5678 please", "how much is 7 plus 8"])
 async def test_a_bare_calculation_skips(live, web, content):
-    ctx = _last(await _events(_req(content)))
-    assert web["searched"] == 0 and ctx["webOutcome"] == "SKIPPED"
+    name, data = (await _events(_req(content)))[-1]  # written by code from the tool (owner, 2026-12-02)
+    assert name == "answer" and data["context"]["toolAnswer"] is True
+    assert web["searched"] == 0 and data["context"]["webOutcome"] == "SKIPPED"
 
 
 def test_only_calculation(rules):
@@ -478,8 +489,10 @@ async def test_a_follow_up_with_a_topic_in_the_tail_searches(live, web, content)
     ],
 )
 async def test_a_follow_up_with_only_format_words_skips(live, web, content):
-    ctx = _last(await _events(_req(content, EARLIER)))
-    assert web["searched"] == 0 and ctx["webOutcome"] == "SKIPPED"
+    events = await _events(_req(content, EARLIER))
+    assert web["searched"] == 0
+    if events[-1][0] != "answer":  # "translate that into Khmer please": translated by code (owner, 2026-12-02)
+        assert _last(events)["webOutcome"] == "SKIPPED"
 
 
 @pytest.mark.parametrize(
@@ -739,8 +752,19 @@ async def test_first_greeting_gets_only_the_greeting_note(live, web, rules, text
     assert [m["role"] for m in data["messages"]] == ["system", "user"]  # no history block in a new chat
 
 
-@pytest.mark.parametrize("text", ["hey can you explain photosynthesis", "hi, who designed the independence monument"])
+@pytest.mark.parametrize(
+    "text", ["hey can you explain how angkor wat was built", "hi, who designed the independence monument"]
+)
 def test_a_greeting_with_a_question_is_not_a_greeting(rules, text):
     from tests.test_search_decision import decide
 
     assert decide(rules, text) is None  # searched, answered as a question
+
+
+async def test_each_web_source_lists_the_chunks_it_was_built_from(live, web, rules):
+    """SourceDto.chunkIds (agreed with the backend): every stored chunk joined into a source, in order, at most 20."""
+    web["results"] = _results(6)
+    ctx = (await _events(_req(QUESTION)))[-1][1]["context"]
+    for s in ctx["sources"]:
+        ids = s.get("chunkIds") or []
+        assert ids and ids[0] == s["chunkId"] and len(ids) == s["text"].count("\n…\n") + 1 and len(ids) <= 20

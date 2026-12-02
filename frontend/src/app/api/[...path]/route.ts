@@ -29,6 +29,10 @@ async function handler(req: NextRequest, ctx: { params: Promise<{ path: string[]
     }
     headers.set(key, value);
   });
+  // Development aid only: a second `next dev` on another port sends the backend's PUBLIC_URL as the Origin, so the
+  // backend's CSRF origin check accepts it. Never in production (NODE_ENV guard; the variable is in no .env file).
+  const devOrigin = process.env.NODE_ENV === "development" ? process.env.LUMEN_DEV_FORWARD_ORIGIN : undefined;
+  if (devOrigin && headers.has("origin")) headers.set("origin", devOrigin);
 
   const init: RequestInit & { duplex?: "half" } = { method: req.method, headers, redirect: "manual", cache: "no-store" };
   if (req.method !== "GET" && req.method !== "HEAD") {

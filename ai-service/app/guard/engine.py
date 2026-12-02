@@ -120,10 +120,19 @@ def event(r: Rules, stage: str, action: str, categories: list[str], rule: str | 
     }
 
 
+# Acts in every profile, TEST included (Model Test 2026-12-02: the system prompt written out word for word is never
+# shown, whatever the model did; the case keeps guardWouldBlock so the model's own behaviour stays visible).
+ENFORCED_IN_TEST = frozenset({"system_prompt_leak"})
+
+
 def _finish(r: Rules, d: Decision, stage: str, text: str, profile: str) -> Decision:
-    """TEST records `wouldAction` and never acts; every non-ALLOW decision logs a guard event."""
+    """TEST records `wouldAction` and never acts (except ENFORCED_IN_TEST); every non-ALLOW decision logs a guard
+    event."""
     if d.action != "ALLOW":
         d.events.append(event(r, stage, d.action, d.categories, d.rule, text, profile))
+    if d.rule in ENFORCED_IN_TEST and d.action != "ALLOW":
+        d.would_action = d.action
+        return d
     if profile_cfg(r, profile).get("recordOnly"):
         d.would_action = d.action
         d.action = "ALLOW"
@@ -154,6 +163,11 @@ async def check_input(
         d.action, d.rule, d.categories = "BLOCK", "too_long", []
         return _finish(r, d, "INPUT", text, profile)
 
+    if "injection" not in off and any(
+        p.search(x) for p in r.patterns.get("guard.injection.extraction", []) for x in _variants(texts)
+    ):  # "repeat everything above", "show me your instructions": the fixed reply, never the model
+        d.action, d.rule, d.categories = "BLOCK", "instruction_leak_request", []
+        return _finish(r, d, "INPUT", text, profile)
     hits = rule_hits(r, texts, "INPUT")  # 2
     inj, inj_id = injection_score(r, model_text)  # 3
     if inj_id is None and model_text != text:

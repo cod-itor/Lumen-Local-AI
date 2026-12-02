@@ -7,6 +7,7 @@ import { useMessages } from "@/i18n/provider";
 import { cn } from "@/lib/utils";
 import type { Source } from "@/types/chat";
 import { riseItem } from "./assistant-answer";
+import { sourceHref } from "@/lib/source-url";
 
 /** Body of Figma "Right Panel · Sources (open)". Rendered inside <ShellRightPanel>. */
 export function SourcesPanel({
@@ -105,7 +106,7 @@ function SourceCard({
 }) {
   return (
     <a
-      href={source.url}
+      href={sourceHref(source.url) ?? undefined}
       target="_blank"
       rel="noreferrer"
       onMouseEnter={() => onHover(true)}

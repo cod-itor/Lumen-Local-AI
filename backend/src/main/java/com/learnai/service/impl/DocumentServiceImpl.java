@@ -17,7 +17,10 @@ import com.learnai.exception.ApiException;
 import com.learnai.repository.DocumentRepository;
 import com.learnai.repository.JobRepository;
 import com.learnai.service.DocumentService;
+import com.learnai.service.StorageUsage;
+import com.learnai.entity.PageDoc;
 import com.learnai.storage.FileStorage;
+import com.learnai.util.PageFileName;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.PageRequest;
@@ -68,6 +71,7 @@ public class DocumentServiceImpl implements DocumentService {
     private final JdbcTemplate jdbc;
     private final TransactionTemplate tx;
     private final ObjectMapper json;
+    private final com.learnai.repository.PageDocRepository pageDocs;
 
     @Override
     public UploadResponse upload(UUID userId, MultipartFile file) {
@@ -98,8 +102,8 @@ public class DocumentServiceImpl implements DocumentService {
         UploadResponse again = reindexFailed(userId, hash, bytes);
         if (again != null) return again;
 
-        long quota = props.userStorageQuotaMb() * 1024L * 1024L;
-        if (documents.totalBytes(userId) + images.totalBytes(userId) + bytes.length > quota) {
+        long quota = StorageUsage.fileQuotaBytes(props);
+        if (StorageUsage.fileBytes(documents, images, userId) + bytes.length > quota) {
             throw new ApiException(HttpStatus.TOO_MANY_REQUESTS, "QUOTA_EXCEEDED",
                     "Your storage is full. Delete some documents first.");
         }
@@ -120,6 +124,86 @@ public class DocumentServiceImpl implements DocumentService {
             storage.deleteDocumentFolder(userId, id);
             throw e;
         }
+    }
+
+    @Override
+    public PageCopy fromPage(UUID userId, UUID pageId) {
+        features.require(AiFeatures.Feature.DOCUMENTS);
+        record Snap(String title, String markdown, long revision, Document copy) {}
+        Snap snap = tx.execute(s -> {
+            PageDoc p = pageDocs.findByIdAndUserId(pageId, userId).orElseThrow(() -> ApiException.notFound("page"));
+            String title = p.getTitle() == null || p.getTitle().isBlank() ? "Untitled" : p.getTitle();
+            String content = p.getContent() == null ? "" : p.getContent(); // pending proposals are never in it
+            if (content.isBlank()) throw ApiException.validation("content", "This page is empty.");
+            Document copy = p.getSourceCopyDocumentId() == null ? null
+                    : documents.findByIdAndUserId(p.getSourceCopyDocumentId(), userId).orElse(null);
+            if (copy != null && p.getSourceCopyRevision() != null && p.getSourceCopyRevision() == p.getRevision()
+                    && copy.getStatus() != DocumentStatus.FAILED) {
+                return new Snap(title, null, p.getRevision(), copy);
+            }
+            return new Snap(title, PageMarkdown.export(title, content, PageMarkdown.sourcesToList(content,
+                    p.getSources())), p.getRevision(), copy);
+        });
+        if (snap.markdown() == null) return new PageCopy(toDto(snap.copy()), false);
+
+        byte[] bytes = snap.markdown().getBytes(StandardCharsets.UTF_8);
+        if (bytes.length > props.maxUploadMb() * 1024L * 1024L) {
+            throw new ApiException(HttpStatus.PAYLOAD_TOO_LARGE, "PAYLOAD_TOO_LARGE",
+                    "Files can be at most " + props.maxUploadMb() + " MB.");
+        }
+        Document old = snap.copy();
+        long freed = old == null ? 0 : old.getSizeBytes();
+        if (StorageUsage.fileBytes(documents, images, userId) - freed + bytes.length > StorageUsage.fileQuotaBytes(props)) {
+            throw new ApiException(HttpStatus.TOO_MANY_REQUESTS, "QUOTA_EXCEEDED",
+                    "Your storage is full. Delete some documents first.", Map.of("quota", "storage"));
+        }
+        String filename = FileStorage.sanitizeFilename(PageFileName.of(snap.title(), "md"), "md");
+        String hash = sha256(bytes);
+
+        if (old != null) {
+            if (old.getStatus() != DocumentStatus.READY && old.getStatus() != DocumentStatus.FAILED) {
+                throw new ApiException(HttpStatus.CONFLICT, "CONFLICT", "This page's document is still being read.",
+                        Map.of("currentState", old.getStatus().name()));
+            }
+            // The same document id, so chats that use it keep it; the ingest job replaces its chunks.
+            return tx.execute(s -> {
+                if (documents.reopenForCopy(old.getId(), userId, filename, bytes.length, hash) == 0) {
+                    throw new ApiException(HttpStatus.CONFLICT, "CONFLICT", "This page's document is still being read.",
+                            Map.of("currentState", "PARSING"));
+                }
+                storage.write(old.getStoragePath(), bytes); // no job reads it before commit
+                Job j = jobs.saveAndFlush(Job.builder().userId(userId).type(JobType.INGEST)
+                        .payload(json.createObjectNode().put("documentId", old.getId().toString())).build());
+                markCopied(userId, pageId, old.getId(), snap.revision());
+                return new PageCopy(toDto(documents.findById(old.getId()).orElseThrow()), false);
+            });
+        }
+
+        UUID id = UUID.randomUUID();
+        String path = storage.documentPath(userId, id, "md");
+        storage.write(path, bytes);
+        try {
+            return tx.execute(s -> {
+                Document d = documents.saveAndFlush(Document.builder().id(id).userId(userId).filename(filename)
+                        .mime(MIME.get("md")).sizeBytes(bytes.length).sha256(hash).storagePath(path).build());
+                Job j = jobs.saveAndFlush(Job.builder().userId(userId).type(JobType.INGEST)
+                        .payload(json.createObjectNode().put("documentId", id.toString())).build());
+                markCopied(userId, pageId, id, snap.revision());
+                return new PageCopy(toDto(d), true);
+            });
+        } catch (RuntimeException e) {
+            storage.deleteDocumentFolder(userId, id);
+            throw e;
+        }
+    }
+
+    /** The page remembers its copy; a page deleted meanwhile keeps nothing (the document stays). */
+    private void markCopied(UUID userId, UUID pageId, UUID documentId, long revision) {
+        pageDocs.findForUpdate(pageId).filter(p -> userId.equals(p.getUserId())).ifPresent(p -> {
+            p.setSourceCopyDocumentId(documentId);
+            p.setSourceCopyRevision(revision);
+            pageDocs.save(p);
+        });
     }
 
     /**
@@ -167,7 +251,8 @@ public class DocumentServiceImpl implements DocumentService {
         return false;
     }
 
-    private static boolean strictUtf8(byte[] b) {
+    /** No NUL byte and valid UTF-8 (also used by the page import, PageFileServiceImpl). */
+    static boolean strictUtf8(byte[] b) {
         for (byte x : b) if (x == 0) return false;
         try {
             StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)

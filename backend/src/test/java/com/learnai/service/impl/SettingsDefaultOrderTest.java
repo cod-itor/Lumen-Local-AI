@@ -43,7 +43,7 @@ class SettingsDefaultOrderTest {
         when(settingsRepo.findById(USER)).thenReturn(Optional.of(settings));
 
         service.update(USER, new UpdateSettingsRequest(Theme.LIGHT, null, null, null, null, null, null, null, null,
-                provider));
+                provider, null, null));
 
         InOrder order = inOrder(providerService, settingsRepo);
         order.verify(providerService).setDefault(USER, provider);

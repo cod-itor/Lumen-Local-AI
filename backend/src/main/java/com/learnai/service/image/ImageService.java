@@ -18,6 +18,7 @@ import com.learnai.repository.DocumentRepository;
 import com.learnai.repository.ImageRepository;
 import com.learnai.repository.ImageSessionRepository;
 import com.learnai.repository.JobRepository;
+import com.learnai.service.StorageUsage;
 import com.learnai.storage.FileStorage;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.PageRequest;
@@ -174,8 +175,7 @@ public class ImageService {
 
     /** Documents and images share the per-user storage quota (BACKEND.md §5.6). */
     private void checkQuota(UUID userId) {
-        long quota = props.userStorageQuotaMb() * 1024L * 1024L;
-        if (documents.totalBytes(userId) + images.totalBytes(userId) >= quota) {
+        if (StorageUsage.fileBytes(documents, images, userId) >= StorageUsage.fileQuotaBytes(props)) {
             throw new ApiException(HttpStatus.TOO_MANY_REQUESTS, "QUOTA_EXCEEDED",
                     "Your storage is full. Delete some images or documents first.");
         }

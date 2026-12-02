@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { ChevronRight, Folder, FolderMinus, FolderPlus, MoreHorizontal, Pencil, Pin, PinOff, Search, Trash2 } from "lucide-react";
+import { ChevronRight, Download, Folder, FolderMinus, FolderPlus, MoreHorizontal, Pencil, Pin, PinOff, Printer, Search, Trash2 } from "lucide-react";
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { Icon } from "@/components/icon";
 import { Button } from "@/components/ui/button";
@@ -18,12 +18,19 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
-import { useMessages } from "@/i18n/provider";
+import { useLocale, useMessages } from "@/i18n/provider";
 import { api } from "@/lib/api";
+import { chatToJson, chatToMarkdown, exportFileName } from "@/lib/chat-export";
+import { printChat } from "@/lib/chat-print";
+import { activePath } from "@/lib/chat-tree";
+import { downloadText } from "@/lib/download";
 import { useSession } from "@/lib/session";
 import { cn } from "@/lib/utils";
-import type { ChatDto, PageResponse, ProjectDto } from "@/types/api";
+import type { ChatDto, ChatMessagesResponse, ProjectDto } from "@/types/api";
 import { SidebarHistoryItem, SidebarNavItem, SidebarSection } from "./sidebar";
+import { SEARCH_EVENT } from "./shortcuts";
+import { messageHref, searchChats, snippetParts } from "@/lib/message-search";
+import type { ChatSearchHitDto } from "@/types/api";
 
 type Prompt =
   | { kind: "renameChat"; chat: ChatDto }
@@ -38,6 +45,11 @@ export function ChatSidebarBody() {
   const m = useMessages().app.sidebar;
   const { chats, projects, loading } = useSession();
   const [searchOpen, setSearchOpen] = useState(false);
+  useEffect(() => {
+    const open = () => setSearchOpen(true);
+    window.addEventListener(SEARCH_EVENT, open);
+    return () => window.removeEventListener(SEARCH_EVENT, open);
+  }, []);
   const [projectsOpen, setProjectsOpen] = useState(true);
   const [prompt, setPrompt] = useState<Prompt | null>(null);
 
@@ -74,6 +86,7 @@ export function ChatSidebarBody() {
         </div>
       )}
       <SidebarNavItem href="/learn" icon="nav-cap" label={m.learningPaths} active={pathname.startsWith("/learn")} />
+      <SidebarNavItem href="/pages" icon="nav-page" label={m.pages} active={pathname === "/pages" || pathname.startsWith("/pages/")} />
 
       {pinned.length > 0 && <SidebarSection title={m.pinned}>{pinned.map(item)}</SidebarSection>}
       <SidebarSection title={m.recents}>
@@ -94,8 +107,29 @@ export function ChatSidebarBody() {
 
 function ChatItem({ chat, active, onPrompt }: { chat: ChatDto; active: boolean; onPrompt: (p: Prompt) => void }) {
   const m = useMessages().app.sidebar.chatMenu;
-  const { updateChat, projects } = useSession();
+  const { updateChat, projects, me } = useSession();
   const [menuOpen, setMenuOpen] = useState(false);
+  const locale = useLocale();
+  const [exportFailed, setExportFailed] = useState(false);
+
+  /** Export loads the messages itself, so any chat in the list can be exported (only its visible branch). */
+  const exportAs = async (kind: "md" | "json" | "print") => {
+    setExportFailed(false);
+    try {
+      const r = await api.get<ChatMessagesResponse>(`/api/chats/${chat.id}/messages`);
+      const path = activePath(r.messages, r.activeLeafId);
+      if (kind === "json") downloadText(exportFileName(chat.title, "json"), chatToJson(chat, path), "application/json");
+      else if (kind === "md")
+        downloadText(
+          exportFileName(chat.title, "md"),
+          chatToMarkdown(chat, path, m.file, { speed: me?.settings.showSpeedStats ?? false }),
+          "text/markdown",
+        );
+      else printChat(chat, path, m.file, locale === "km" ? "km" : "en");
+    } catch {
+      setExportFailed(true);
+    }
+  };
 
   return (
     <div className="group/item relative">
@@ -142,12 +176,29 @@ function ChatItem({ chat, active, onPrompt }: { chat: ChatDto; active: boolean; 
               <FolderMinus /> {m.removeFromProject}
             </DropdownMenuItem>
           )}
+          <DropdownMenuSub>
+            <DropdownMenuSubTrigger>
+              <Download /> {m.exportChat}
+            </DropdownMenuSubTrigger>
+            <DropdownMenuSubContent className="min-w-48">
+              <DropdownMenuItem onClick={() => void exportAs("md")}>{m.exportMarkdown}</DropdownMenuItem>
+              <DropdownMenuItem onClick={() => void exportAs("json")}>{m.exportJson}</DropdownMenuItem>
+              <DropdownMenuItem onClick={() => void exportAs("print")}>
+                <Printer /> {m.printChat}
+              </DropdownMenuItem>
+            </DropdownMenuSubContent>
+          </DropdownMenuSub>
           <DropdownMenuSeparator />
           <DropdownMenuItem variant="destructive" onClick={() => onPrompt({ kind: "deleteChat", chat })}>
             <Trash2 /> {m.delete}
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
+      {exportFailed && (
+        <p role="alert" className="px-[10px] pb-1 text-[12px] text-destructive">
+          {m.exportFailed}
+        </p>
+      )}
     </div>
   );
 }
@@ -221,16 +272,28 @@ function SearchDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (v:
   const { chats } = useSession();
   const [q, setQ] = useState("");
   const [found, setFound] = useState<ChatDto[] | null>(null);
+  // Hits inside message text, shown under the title hits (null = not searched yet).
+  const [hits, setHits] = useState<{ q: string; items: ChatSearchHitDto[] } | null>(null);
+  const [hitsFailed, setHitsFailed] = useState(false);
 
   useEffect(() => {
     const term = q.trim();
     if (!open || !term) return;
     const ctrl = new AbortController();
     const t = setTimeout(() => {
-      api
-        .get<PageResponse<ChatDto>>(`/api/chats?tab=CHAT&size=20&q=${encodeURIComponent(term)}`, ctrl.signal)
-        .then((p) => setFound(p.items))
-        .catch(() => undefined);
+      // One call: chats whose title matches, and the newest matching message of each chat.
+      searchChats(term.slice(0, 200), ctrl.signal)
+        .then((p) => {
+          setFound(p.items.filter((h) => h.titleMatch).map((h) => h.chat));
+          setHits({ q: term, items: p.items.filter((h) => h.messageId) });
+          setHitsFailed(false);
+        })
+        .catch(() => {
+          if (ctrl.signal.aborted) return;
+          setFound([]);
+          setHits({ q: term, items: [] });
+          setHitsFailed(true);
+        });
     }, 200);
     return () => {
       clearTimeout(t);
@@ -245,8 +308,11 @@ function SearchDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (v:
     if (!v) {
       setQ("");
       setFound(null);
+      setHits(null);
+      setHitsFailed(false);
     }
   };
+  const messageHits = searching ? (hits?.items ?? []) : [];
 
   return (
     <Dialog open={open} onOpenChange={close}>
@@ -261,16 +327,24 @@ function SearchDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (v:
             value={q}
             onChange={(e) => {
               setQ(e.target.value);
-              if (!e.target.value.trim()) setFound(null);
+              if (!e.target.value.trim()) {
+                setFound(null);
+                setHits(null);
+              }
             }}
-            placeholder={m.placeholder}
+            placeholder={m.searchAll}
             className="pl-9"
           />
         </div>
         {!searching && chats.length > 0 && <p className="text-[12.5px] font-medium text-subtle">{m.recent}</p>}
         <ul className="-mx-1 flex max-h-[50vh] flex-col overflow-y-auto">
-          {searching && found !== null && list.length === 0 && (
+          {searching && found !== null && hits !== null && list.length === 0 && messageHits.length === 0 && !hitsFailed && (
             <li className="px-3 py-4 text-center text-[13.5px] text-muted-foreground">{m.empty}</li>
+          )}
+          {searching && list.length > 0 && messageHits.length > 0 && (
+            <li aria-hidden className="px-3 pt-1 pb-1 text-[12.5px] font-medium text-subtle">
+              {m.titlesGroup}
+            </li>
           )}
           {list.map((c) => (
             <li key={c.id}>
@@ -286,6 +360,34 @@ function SearchDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (v:
               </Link>
             </li>
           ))}
+          {messageHits.length > 0 && (
+            <li aria-hidden className="px-3 pt-3 pb-1 text-[12.5px] font-medium text-subtle">
+              {m.messagesGroup}
+            </li>
+          )}
+          {messageHits.map((h) => (
+            <li key={h.chat.id}>
+              <Link
+                href={messageHref(h.chat.id, h.messageId ?? "")}
+                onClick={() => close(false)}
+                className="flex flex-col gap-0.5 rounded-xl px-3 py-2 transition-colors hover:bg-accent/60"
+              >
+                <span className="truncate text-[12.5px] text-muted-foreground">{h.chat.title}</span>
+                <span className="line-clamp-2 text-[13.5px] leading-[19px] text-foreground">
+                  {snippetParts(h, hits?.q ?? "").map((p, i) =>
+                    p.hit ? (
+                      <mark key={i} className="rounded-[3px] bg-brand-orange-soft px-px text-inherit">
+                        {p.text}
+                      </mark>
+                    ) : (
+                      <span key={i}>{p.text}</span>
+                    ),
+                  )}
+                </span>
+              </Link>
+            </li>
+          ))}
+          {searching && hitsFailed && <li className="px-3 py-2 text-[12.5px] text-muted-foreground">{m.messagesFailed}</li>}
         </ul>
       </DialogContent>
     </Dialog>
